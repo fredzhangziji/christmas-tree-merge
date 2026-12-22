@@ -1,9 +1,9 @@
 import './style.css';
 import { BOARD_HEIGHT, BOARD_WIDTH, DANGER_HOLD_SECONDS, TIERS } from './config/tiers';
-import { drawTierSprite, drawWildGiftSprite, getAssetUrl, preloadGameAssets } from './graphics/sprites';
+import { drawTierSprite, getAssetUrl, preloadGameAssets } from './graphics/sprites';
 import { startBackgroundSnow } from './graphics/effects';
 import { ChristmasSoundEngine, TrackMeta } from './audio/soundEngine';
-import { ChristmasMergeGame, GameSnapshot, WILD_TIER } from './game/engine';
+import { BlindBoxUnlockPayload, ChristmasMergeGame, GameSnapshot } from './game/engine';
 import { TiltGravityController } from './game/tiltController';
 import { generateChristmasPoster } from './share/poster';
 
@@ -29,8 +29,14 @@ const musicTitle = mustGetEl<HTMLSpanElement>('music-title');
 const btnNextSong = mustGetEl<HTMLButtonElement>('btn-next-song');
 const btnTilt = mustGetEl<HTMLButtonElement>('btn-tilt');
 const tiltLabel = mustGetEl<HTMLSpanElement>('tilt-label');
-const wildPill = mustGetEl<HTMLDivElement>('wild-pill');
-const wildText = mustGetEl<HTMLSpanElement>('wild-text');
+const btnMagnet = mustGetEl<HTMLButtonElement>('btn-magnet');
+const magnetText = mustGetEl<HTMLSpanElement>('magnet-text');
+const magnetBanner = mustGetEl<HTMLDivElement>('magnet-banner');
+const blindboxCard = mustGetEl<HTMLDivElement>('blindbox-card');
+const blindboxBadge = mustGetEl<HTMLDivElement>('blindbox-badge');
+const blindboxImg = mustGetEl<HTMLImageElement>('blindbox-img');
+const blindboxName = mustGetEl<HTMLDivElement>('blindbox-name');
+const blindboxProgress = mustGetEl<HTMLDivElement>('blindbox-progress');
 const grandToast = mustGetEl<HTMLDivElement>('grand-toast');
 const startOverlay = mustGetEl<HTMLDivElement>('start-overlay');
 const startLogo = mustGetEl<HTMLImageElement>('start-logo');
@@ -112,7 +118,31 @@ const sound = new ChristmasSoundEngine((track) => {
 });
 let toastTimer: number | null = null;
 let grandToastTimer: number | null = null;
+let blindboxTimer: number | null = null;
 let currentPosterDataUrl = '';
+
+function showBlindBoxReveal(payload: BlindBoxUnlockPayload): void {
+  const cfg = TIERS[payload.tier];
+  blindboxBadge.textContent =
+    payload.tier === TIERS.length - 1
+      ? '🎄 终极圣诞奇迹！'
+      : payload.isFirstTimeEver
+        ? '🏆 首次点亮图鉴！'
+        : '✨ 解锁高阶盲盒';
+  blindboxImg.src = getAssetUrl(`assets/sprites/tier-${payload.tier}.png`);
+  blindboxName.textContent = cfg.name;
+  blindboxProgress.textContent = `图鉴收集 ${payload.unlockedCount} / ${payload.totalTiers}`;
+
+  // Restart CSS pop animation cleanly
+  blindboxCard.classList.add('hidden');
+  void blindboxCard.offsetWidth;
+  blindboxCard.classList.remove('hidden');
+
+  if (blindboxTimer !== null) clearTimeout(blindboxTimer);
+  blindboxTimer = window.setTimeout(() => {
+    blindboxCard.classList.add('hidden');
+  }, 2600);
+}
 
 function showToast(message: string): void {
   toastEl.textContent = message;
@@ -127,11 +157,7 @@ function renderNextPreview(tier: number): void {
   const ctx = nextCanvas.getContext('2d');
   if (!ctx) return;
   ctx.clearRect(0, 0, nextCanvas.width, nextCanvas.height);
-  if (tier === WILD_TIER) {
-    drawWildGiftSprite(ctx, nextCanvas.width / 2, nextCanvas.height / 2, 34, 0, 1, 1, true);
-  } else {
-    drawTierSprite(ctx, tier, nextCanvas.width / 2, nextCanvas.height / 2, 0, 1, 1, 34, true);
-  }
+  drawTierSprite(ctx, tier, nextCanvas.width / 2, nextCanvas.height / 2, 0, 1, 1, 34, true);
 }
 
 function renderStartPreviewChain(): void {
@@ -233,13 +259,16 @@ function syncHud(snapshot: GameSnapshot): void {
   rerollBadge.textContent = String(snapshot.rerollsLeft);
   btnReroll.disabled = !snapshot.started || snapshot.isGameOver || snapshot.rerollsLeft <= 0;
 
-  if (snapshot.nextTier === WILD_TIER) {
-    wildPill.classList.add('ready');
-    wildText.textContent = '万能球就绪';
+  btnMagnet.classList.toggle('selecting', snapshot.magnetSelecting);
+  btnMagnet.classList.toggle('ready', !snapshot.magnetSelecting && snapshot.magnetCharges > 0);
+  if (snapshot.magnetSelecting) {
+    magnetText.textContent = '选球中';
+  } else if (snapshot.magnetCharges > 0) {
+    magnetText.textContent = `磁力×${snapshot.magnetCharges}`;
   } else {
-    wildPill.classList.remove('ready');
-    wildText.textContent = `${snapshot.wildCharge}/${snapshot.wildGoal}`;
+    magnetText.textContent = `${snapshot.magnetProgress}/${snapshot.magnetGoal}`;
   }
+  magnetBanner.classList.toggle('hidden', !snapshot.magnetSelecting);
 
   if (snapshot.feverRemaining > 0 && !snapshot.isGameOver && snapshot.dangerRatio <= 0.04) {
     feverTime.textContent = `${snapshot.feverRemaining.toFixed(1)}s`;
@@ -271,13 +300,25 @@ const game = new ChristmasMergeGame(gameCanvas, {
   onMerge: (newTier, combo) => {
     sound.playMerge(newTier, combo);
   },
-  onWildReady: () => {
-    sound.playWildUpgrade();
-    showToast('🎁 下一颗是万能升级礼盒，撞谁谁升 1 阶！');
+  onMagnetCharged: () => {
+    sound.playMagnetCast();
+    showToast('🧲 圣诞磁力充能完成！点击顶部「磁力」让同款互吸');
   },
-  onWildUpgrade: (newTier) => {
-    sound.playWildUpgrade();
-    showToast(`🎁 万能礼盒生效！直接进化为「${TIERS[newTier].name}」`);
+  onMagnetCast: (tier) => {
+    sound.playMagnetCast();
+    showToast(`🧲 圣诞磁力发动！全场「${TIERS[tier].name}」互相吸引！`);
+  },
+  onBlindBoxUnlock: (payload) => {
+    sound.playBlindBoxReveal();
+    showBlindBoxReveal(payload);
+  },
+  onSleighGift: (rewardText) => {
+    sound.playSleighJingle();
+    showToast(`🛷 圣诞老人飞过空投：${rewardText}！`);
+  },
+  onBreezeStart: (dir) => {
+    sound.playBreezeChime();
+    showToast(dir === 1 ? '🌬️ 一阵暖冬轻风吹向右侧，小挂件动起来啦' : '🌬️ 一阵暖冬轻风吹向左侧，小挂件动起来啦');
   },
   onFeverStart: () => {
     sound.playFeverStart();
@@ -393,11 +434,29 @@ btnShake.addEventListener('click', () => {
   }
 });
 
+btnMagnet.addEventListener('click', () => {
+  sound.unlock();
+  const res = game.toggleMagnetMode();
+  if (res === 'entered') {
+    showToast('🧲 点选场上发光的任意同款挂件即可互吸！');
+  } else if (res === 'cancelled') {
+    showToast('已取消磁力选球');
+  } else if (res === 'no-pairs') {
+    showToast('场上目前没有相同的挂件可以互吸哦～');
+  } else {
+    showToast('磁力充能中：每合成 10 次补满 +1 次');
+  }
+});
+
+blindboxCard.addEventListener('click', () => {
+  blindboxCard.classList.add('hidden');
+});
+
 btnReroll.addEventListener('click', () => {
   sound.unlock();
   const used = game.useRerollOrnament();
   if (!used) {
-    showToast('当前已是万能礼盒，或换挂件次数已用完');
+    showToast('本局换挂件次数已用完');
   }
 });
 

@@ -882,10 +882,35 @@ export class ChristmasSoundEngine {
     }, 45);
   }
 
-  public playWildUpgrade(): void {
-    const chord = [659.25, 783.99, 1046.5, 1318.51, 1567.98];
-    chord.forEach((hz, i) => {
-      setTimeout(() => this.playSfxBell(hz, 0.18, 0.5), i * 52);
+  public playMagnetCast(): void {
+    const notes = [587.33, 783.99, 987.77, 1174.66, 1567.98];
+    notes.forEach((hz, i) => {
+      setTimeout(() => this.playSfxBell(hz, 0.17, 0.48), i * 44);
+    });
+  }
+
+  public playBlindBoxReveal(): void {
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+    notes.forEach((hz, i) => {
+      setTimeout(() => this.playSfxBell(hz, 0.19, 0.62), i * 62);
+    });
+  }
+
+  public playSleighJingle(): void {
+    if (!this.ctx || !this.sfxBus || this.muted || this.ctx.state !== 'running') return;
+    [0, 110, 220, 360].forEach((delay, idx) => {
+      setTimeout(() => {
+        if (!this.sfxBus || this.muted) return;
+        this.playSleighShaker(this.sfxBus, 0.055);
+        this.playSfxBell(idx % 2 === 0 ? 1567.98 : 1760, 0.08, 0.18);
+      }, delay);
+    });
+  }
+
+  public playBreezeChime(): void {
+    const notes = [1046.5, 1174.66, 1318.51, 1567.98];
+    notes.forEach((hz, i) => {
+      setTimeout(() => this.playSfxBell(hz, 0.09, 0.45), i * 95);
     });
   }
 

@@ -8,15 +8,15 @@ import {
   MAX_TIER,
   TIERS,
 } from '../config/tiers';
-import { drawTierSprite, drawWildGiftSprite } from '../graphics/sprites';
+import { drawTierSprite } from '../graphics/sprites';
 import { EffectsManager } from '../graphics/effects';
 
-export const WILD_TIER = -1;
-export const WILD_RADIUS = 23;
-export const MERGES_FOR_WILD = 12;
+export const MERGES_FOR_MAGNET = 10;
+export const MAX_MAGNET_STOCK = 3;
+export const BLIND_BOX_MIN_TIER = 5; // Tier 5 (胖雪人, Lv.6) and above trigger 3D Blind-Box Showcase!
 
 interface OrnamentBody extends Matter.Body {
-  ornamentTier?: number; // 0..10, or WILD_TIER (-1) for Wild Christmas Gift Orb!
+  ornamentTier?: number;
   spawnedAt?: number;
   hasCollided?: boolean;
   popScale?: number;
@@ -41,7 +41,6 @@ interface LandingPrediction {
   y: number;
   hitBody: OrnamentBody | null;
   canMerge: boolean;
-  isWildUpgrade: boolean;
 }
 
 interface FairyBulb {
@@ -55,17 +54,45 @@ interface FairyBulb {
   scale: number;
 }
 
+interface ActiveMagnetState {
+  tier: number;
+  anchor: OrnamentBody;
+  remaining: number;
+}
+
+interface SleighEventState {
+  dir: 1 | -1;
+  progress: number; // 0..1 across screen
+  duration: number;
+  droppedReward: boolean;
+}
+
+interface BreezeEventState {
+  dir: 1 | -1;
+  remaining: number;
+  duration: number;
+}
+
+export interface BlindBoxUnlockPayload {
+  tier: number;
+  isFirstTimeEver: boolean;
+  unlockedCount: number;
+  totalTiers: number;
+}
+
 export interface GameSnapshot {
   score: number;
   bestScore: number;
-  nextTier: number; // 0..4 or WILD_TIER (-1)
+  nextTier: number;
   maxTier: number;
   shakesLeft: number;
   rerollsLeft: number;
-  wildCharge: number; // 0..MERGES_FOR_WILD
-  wildGoal: number;
-  feverRemaining: number; // seconds left of x2 Aurora Fever
-  dangerRatio: number; // 0 to 1
+  magnetCharges: number;
+  magnetProgress: number; // 0..MERGES_FOR_MAGNET
+  magnetGoal: number;
+  magnetSelecting: boolean;
+  feverRemaining: number;
+  dangerRatio: number;
   isGameOver: boolean;
   started: boolean;
 }
@@ -75,8 +102,11 @@ export interface GameCallbacks {
   onDrop: (tier: number) => void;
   onCollide: (speed: number) => void;
   onMerge: (newTier: number, combo: number, points: number) => void;
-  onWildReady: () => void;
-  onWildUpgrade: (newTier: number, points: number) => void;
+  onMagnetCharged: () => void;
+  onMagnetCast: (tier: number, pairCount: number) => void;
+  onBlindBoxUnlock: (payload: BlindBoxUnlockPayload) => void;
+  onSleighGift: (rewardText: string) => void;
+  onBreezeStart: (dir: 1 | -1) => void;
   onFeverStart: () => void;
   onGrandTree: () => void;
   onShake: () => void;
@@ -90,13 +120,19 @@ const FIXED_STEP_MS = 1000 / 60;
 const DROP_COOLDOWN_MS = 340;
 const INITIAL_SHAKES = 3;
 const INITIAL_REROLLS = 3;
+const INITIAL_MAGNETS = 1;
+const MAGNET_DURATION_SEC = 1.75;
 const FEVER_DURATION_SEC = 8.0;
 const BASE_GRAVITY = 1.58;
 const MAX_TILT_RAD = (38 * Math.PI) / 180;
 const FLOOR_Y = BOARD_HEIGHT - 8;
 
-function getRadiusForTier(tier: number): number {
-  return tier === WILD_TIER ? WILD_RADIUS : TIERS[tier].radius;
+// Random ambient Christmas events every 35–90 seconds
+const MIN_EVENT_INTERVAL_SEC = 35;
+const MAX_EVENT_INTERVAL_SEC = 90;
+
+function pickNextEventDelay(): number {
+  return MIN_EVENT_INTERVAL_SEC + Math.random() * (MAX_EVENT_INTERVAL_SEC - MIN_EVENT_INTERVAL_SEC);
 }
 
 function buildFairyGarland(): FairyBulb[] {
@@ -146,14 +182,26 @@ export class ChristmasMergeGame {
   private bestScore = 0;
   private maxTierThisRun = 0;
   private unlockedMaxTier = 0;
+  private runRevealedTiers = new Set<number>();
   private grandTreeNotified = false;
 
   private currentTier = 0;
   private nextTier = 1;
   private recentSpawns: number[] = [];
-  private wildCharge = 0;
-  private wildQueued = false;
+
+  // Magnet Magic ("圣诞磁力 · 同款互吸")
+  private magnetCharges = INITIAL_MAGNETS;
+  private magnetProgress = 0;
+  private magnetSelecting = false;
+  private activeMagnet: ActiveMagnetState | null = null;
+
+  // Fever x2 & Ambient 35–90s Christmas Events
   private feverRemaining = 0;
+  private nextEventCountdown = pickNextEventDelay();
+  private sleighEvent: SleighEventState | null = null;
+  private breezeEvent: BreezeEventState | null = null;
+
+  // Tilt Gravity
   private tiltEnabled = false;
   private targetTiltX = 0;
   private currentTiltX = 0;
@@ -249,8 +297,10 @@ export class ChristmasMergeGame {
       maxTier: this.maxTierThisRun,
       shakesLeft: this.shakesLeft,
       rerollsLeft: this.rerollsLeft,
-      wildCharge: this.wildCharge,
-      wildGoal: MERGES_FOR_WILD,
+      magnetCharges: this.magnetCharges,
+      magnetProgress: this.magnetProgress,
+      magnetGoal: MERGES_FOR_MAGNET,
+      magnetSelecting: this.magnetSelecting,
       feverRemaining: this.feverRemaining,
       dangerRatio: Math.min(1, this.dangerElapsed / DANGER_HOLD_SECONDS),
       isGameOver: this.isGameOver,
@@ -305,27 +355,103 @@ export class ChristmasMergeGame {
   }
 
   /**
+   * Returns a map of tier -> count for tiers that currently have >= 2 ornaments on board
+   */
+  private getMagnetizableTiers(): Set<number> {
+    const counts = new Map<number, number>();
+    for (const b of this.bodies) {
+      if (b.ornamentTier === undefined || b.merging) continue;
+      counts.set(b.ornamentTier, (counts.get(b.ornamentTier) ?? 0) + 1);
+    }
+    const result = new Set<number>();
+    for (const [tier, count] of counts.entries()) {
+      if (count >= 2) result.add(tier);
+    }
+    return result;
+  }
+
+  public toggleMagnetMode(): 'entered' | 'cancelled' | 'no-charges' | 'no-pairs' {
+    if (!this.started || this.isGameOver) return 'no-charges';
+    if (this.magnetSelecting) {
+      this.magnetSelecting = false;
+      this.emitSnapshot();
+      return 'cancelled';
+    }
+    if (this.magnetCharges <= 0) return 'no-charges';
+    if (this.getMagnetizableTiers().size === 0) return 'no-pairs';
+
+    this.magnetSelecting = true;
+    this.isPointerAiming = false;
+    this.emitSnapshot();
+    return 'entered';
+  }
+
+  public cancelMagnetMode(): void {
+    if (this.magnetSelecting) {
+      this.magnetSelecting = false;
+      this.emitSnapshot();
+    }
+  }
+
+  private tryCastMagnetAt(boardX: number, boardY: number): boolean {
+    const validTiers = this.getMagnetizableTiers();
+    let bestBody: OrnamentBody | null = null;
+    let bestDist = Infinity;
+
+    for (const b of this.bodies) {
+      const t = b.ornamentTier;
+      if (t === undefined || b.merging || !validTiers.has(t)) continue;
+      const r = TIERS[t].radius;
+      const dist = Math.hypot(boardX - b.position.x, boardY - b.position.y);
+      // Generous finger tap hitbox (+12px tolerance)
+      if (dist <= r + 12 && dist < bestDist) {
+        bestDist = dist;
+        bestBody = b;
+      }
+    }
+
+    if (!bestBody || bestBody.ornamentTier === undefined) {
+      return false;
+    }
+
+    const tier = bestBody.ornamentTier;
+    const peers = Array.from(this.bodies).filter((b) => b.ornamentTier === tier && !b.merging);
+    if (peers.length < 2) return false;
+
+    this.magnetCharges = Math.max(0, this.magnetCharges - 1);
+    this.magnetSelecting = false;
+    this.activeMagnet = {
+      tier,
+      anchor: bestBody,
+      remaining: MAGNET_DURATION_SEC,
+    };
+
+    // Give every same-tier ornament an initial playful hop so they tumble cleanly over blockers
+    for (const peer of peers) {
+      if (peer !== bestBody) {
+        Matter.Body.applyForce(peer, peer.position, {
+          x: 0,
+          y: -0.045 * peer.mass,
+        });
+      }
+      peer.squashVel = (peer.squashVel ?? 0) + 1.8;
+    }
+
+    this.effects.triggerShake(0.22, 4);
+    this.callbacks.onMagnetCast(tier, peers.length);
+    this.emitSnapshot();
+    return true;
+  }
+
+  /**
    * Board-Aware Smart Weighted Spawner:
    * Preserves authentic randomness while gently nudging odds toward helpful, reachable merges
    * on the top layer and easing heavy-piece pressure when the board gets tall.
    */
   private pickSmartSpawnTier(excludeTier?: number): number {
-    // If Wild Gift Orb is queued and no Wild Orb is already in hand/next, dispense it!
-    if (
-      excludeTier === undefined &&
-      this.wildQueued &&
-      this.currentTier !== WILD_TIER &&
-      this.nextTier !== WILD_TIER &&
-      this.bodies.size >= 2
-    ) {
-      this.wildQueued = false;
-      return WILD_TIER;
-    }
-
     const spawnable = [0, 1, 2, 3, 4];
     const weights = spawnable.map((t) => TIERS[t].spawnWeight);
 
-    // Measure current board height & exposed top-layer ornaments
     let minTopY = BOARD_HEIGHT;
     const totalCounts = [0, 0, 0, 0, 0];
     const exposedCounts = [0, 0, 0, 0, 0];
@@ -333,18 +459,17 @@ export class ChristmasMergeGame {
 
     for (const b of bodyList) {
       const bt = b.ornamentTier;
-      if (bt === undefined || bt === WILD_TIER || b.merging) continue;
+      if (bt === undefined || b.merging) continue;
       const br = TIERS[bt].radius;
       const topY = b.position.y - br;
       if (topY < minTopY) minTopY = topY;
 
       if (bt >= 0 && bt <= 4) {
         totalCounts[bt] += 1;
-        // Consider an ornament "exposed" (reachable from top) if no other body blocks directly above it
         let blocked = false;
         for (const other of bodyList) {
           if (other === b || other.ornamentTier === undefined || other.merging) continue;
-          const or = getRadiusForTier(other.ornamentTier);
+          const or = TIERS[other.ornamentTier].radius;
           if (other.position.y < b.position.y - br * 0.25) {
             if (Math.abs(other.position.x - b.position.x) < (br + or) * 0.68) {
               blocked = true;
@@ -360,7 +485,6 @@ export class ChristmasMergeGame {
 
     const isCrowded = bodyList.length >= 11 || minTopY < 215;
 
-    // 1. Gently boost exposed single/odd-count tiers so helpful chains appear naturally
     for (let t = 0; t <= 4; t++) {
       if (exposedCounts[t] > 0) {
         const lonelyBoost = totalCounts[t] % 2 === 1 ? (isCrowded ? 1.8 : 1.55) : 1.18;
@@ -368,7 +492,6 @@ export class ChristmasMergeGame {
       }
     }
 
-    // 2. When board gets tall/crowded, softly reduce bulky Tier 3-4 pieces unless they can immediately merge
     if (isCrowded) {
       if (exposedCounts[3] === 0) weights[3] *= 0.55;
       if (exposedCounts[4] === 0) weights[4] *= 0.35;
@@ -376,7 +499,6 @@ export class ChristmasMergeGame {
       weights[1] *= 1.12;
     }
 
-    // 3. Anti-streak: avoid spawning the exact same tier 3 times in a row
     const len = this.recentSpawns.length;
     if (len >= 2 && this.recentSpawns[len - 1] === this.recentSpawns[len - 2]) {
       const streakTier = this.recentSpawns[len - 1];
@@ -385,12 +507,10 @@ export class ChristmasMergeGame {
       }
     }
 
-    // 4. Exclude requested tier (used by Reroll)
     if (excludeTier !== undefined && excludeTier >= 0 && excludeTier <= 4) {
       weights[excludeTier] = 0;
     }
 
-    // 5. Cap any single tier at 48% probability share so it always feels authentically random!
     const rawTotal = weights.reduce((a, b) => a + b, 0);
     if (rawTotal > 0) {
       const cap = rawTotal * 0.48;
@@ -446,16 +566,13 @@ export class ChristmasMergeGame {
         if (
           a.ornamentTier !== undefined &&
           b.ornamentTier !== undefined &&
+          a.ornamentTier === b.ornamentTier &&
           !a.merging &&
           !b.merging
         ) {
-          const sameTier = a.ornamentTier === b.ornamentTier;
-          const hasWild = a.ornamentTier === WILD_TIER || b.ornamentTier === WILD_TIER;
-          if (sameTier || hasWild) {
-            a.merging = true;
-            b.merging = true;
-            this.pendingMerges.push([a, b]);
-          }
+          a.merging = true;
+          b.merging = true;
+          this.pendingMerges.push([a, b]);
         }
       }
 
@@ -465,15 +582,19 @@ export class ChristmasMergeGame {
     });
   }
 
-  private clientXToBoardX(clientX: number): number {
+  private clientToBoard(clientX: number, clientY: number): { x: number; y: number } {
     const rect = this.canvas.getBoundingClientRect();
-    if (rect.width <= 0) return BOARD_WIDTH / 2;
-    const ratio = (clientX - rect.left) / rect.width;
-    return this.clampAimX(ratio * BOARD_WIDTH, this.currentTier);
+    if (rect.width <= 0 || rect.height <= 0) {
+      return { x: BOARD_WIDTH / 2, y: BOARD_HEIGHT / 2 };
+    }
+    return {
+      x: ((clientX - rect.left) / rect.width) * BOARD_WIDTH,
+      y: ((clientY - rect.top) / rect.height) * BOARD_HEIGHT,
+    };
   }
 
   private clampAimX(x: number, tier: number): number {
-    const margin = getRadiusForTier(tier) + 6;
+    const margin = TIERS[tier].radius + 6;
     return Math.max(margin, Math.min(BOARD_WIDTH - margin, x));
   }
 
@@ -482,9 +603,23 @@ export class ChristmasMergeGame {
       if (!this.started || this.isGameOver) return;
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       e.preventDefault();
+
+      const pt = this.clientToBoard(e.clientX, e.clientY);
+
+      // In Magnet Selection Mode, tapping any glowing same-tier ornament triggers Magnet Magic!
+      if (this.magnetSelecting) {
+        const hit = this.tryCastMagnetAt(pt.x, pt.y);
+        if (!hit) {
+          // Tapping empty space cancels selection politely
+          this.magnetSelecting = false;
+          this.emitSnapshot();
+        }
+        return;
+      }
+
       this.activePointerId = e.pointerId;
       this.isPointerAiming = true;
-      this.aimX = this.clientXToBoardX(e.clientX);
+      this.aimX = this.clampAimX(pt.x, this.currentTier);
       try {
         this.canvas.setPointerCapture(e.pointerId);
       } catch {
@@ -493,21 +628,23 @@ export class ChristmasMergeGame {
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (!this.started || this.isGameOver) return;
+      if (!this.started || this.isGameOver || this.magnetSelecting) return;
+      const pt = this.clientToBoard(e.clientX, e.clientY);
       if (this.isPointerAiming && (this.activePointerId === null || e.pointerId === this.activePointerId)) {
         e.preventDefault();
-        this.aimX = this.clientXToBoardX(e.clientX);
+        this.aimX = this.clampAimX(pt.x, this.currentTier);
       } else if (e.pointerType === 'mouse') {
-        this.aimX = this.clientXToBoardX(e.clientX);
+        this.aimX = this.clampAimX(pt.x, this.currentTier);
       }
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (!this.started || this.isGameOver) return;
+      if (!this.started || this.isGameOver || this.magnetSelecting) return;
       if (!this.isPointerAiming) return;
       if (this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
       e.preventDefault();
-      this.aimX = this.clientXToBoardX(e.clientX);
+      const pt = this.clientToBoard(e.clientX, e.clientY);
+      this.aimX = this.clampAimX(pt.x, this.currentTier);
       this.isPointerAiming = false;
       this.activePointerId = null;
       this.tryDropCurrent();
@@ -534,6 +671,7 @@ export class ChristmasMergeGame {
   public start(): void {
     if (!this.started) {
       this.started = true;
+      this.nextEventCountdown = pickNextEventDelay();
       this.emitSnapshot();
     }
   }
@@ -552,13 +690,19 @@ export class ChristmasMergeGame {
 
     this.score = 0;
     this.maxTierThisRun = 0;
+    this.runRevealedTiers.clear();
     this.grandTreeNotified = false;
     this.shakesLeft = INITIAL_SHAKES;
     this.rerollsLeft = INITIAL_REROLLS;
+    this.magnetCharges = INITIAL_MAGNETS;
+    this.magnetProgress = 0;
+    this.magnetSelecting = false;
+    this.activeMagnet = null;
     this.recentSpawns = [];
-    this.wildCharge = 0;
-    this.wildQueued = false;
     this.feverRemaining = 0;
+    this.sleighEvent = null;
+    this.breezeEvent = null;
+    this.nextEventCountdown = pickNextEventDelay();
     this.comboCount = 0;
     this.lastMergeTime = 0;
     this.dangerElapsed = 0;
@@ -576,7 +720,7 @@ export class ChristmasMergeGame {
   }
 
   private createOrnamentBody(tier: number, x: number, y: number, popInitial = 1, popVel = 0): OrnamentBody {
-    const r = getRadiusForTier(tier);
+    const r = TIERS[tier].radius;
     const clampedX = Math.max(r + 3, Math.min(BOARD_WIDTH - r - 3, x));
     const clampedY = Math.min(FLOOR_Y - r, y);
 
@@ -585,9 +729,9 @@ export class ChristmasMergeGame {
       friction: 0.08,
       frictionStatic: 0.14,
       frictionAir: 0.004,
-      density: tier === WILD_TIER ? 0.0014 : 0.0012 + tier * 0.00018,
+      density: 0.0012 + tier * 0.00018,
       slop: 0.02,
-      label: tier === WILD_TIER ? 'wild-gift' : `tier-${tier}`,
+      label: `tier-${tier}`,
     }) as OrnamentBody;
 
     body.ornamentTier = tier;
@@ -605,7 +749,7 @@ export class ChristmasMergeGame {
   }
 
   private tryDropCurrent(): void {
-    if (!this.canDrop || this.isGameOver) return;
+    if (!this.canDrop || this.isGameOver || this.magnetSelecting) return;
 
     const tier = this.currentTier;
     const x = this.clampAimX(this.aimX, tier);
@@ -661,10 +805,6 @@ export class ChristmasMergeGame {
     if (!this.started || this.isGameOver || this.rerollsLeft <= 0 || !this.canDrop) {
       return false;
     }
-    // Never waste a reroll if the player already holds a precious Wild Gift Orb!
-    if (this.currentTier === WILD_TIER) {
-      return false;
-    }
 
     this.rerollsLeft -= 1;
     this.currentTier = this.pickSmartSpawnTier(this.currentTier);
@@ -676,12 +816,11 @@ export class ChristmasMergeGame {
   }
 
   private predictLanding(startX: number, tier: number): LandingPrediction {
-    const r = getRadiusForTier(tier);
+    const r = TIERS[tier].radius;
     const angle = this.currentTiltX * MAX_TILT_RAD;
     const dirX = Math.sin(angle);
     const dirY = Math.cos(angle);
 
-    // Distance along tilted gravity ray until touching floor or side walls
     let bestT = (FLOOR_Y - r - DROP_Y) / Math.max(0.25, dirY);
     if (dirX > 0.001) {
       const wallT = (BOARD_WIDTH - r - 3 - startX) / dirX;
@@ -693,17 +832,15 @@ export class ChristmasMergeGame {
 
     let hitBody: OrnamentBody | null = null;
 
-    // Exact ray-circle sweep along tilted gravity direction
     for (const body of this.bodies) {
       const bt = body.ornamentTier;
       if (bt === undefined || body.merging) continue;
       if (body.position.y <= DROP_Y + 4) continue;
-      const br = getRadiusForTier(bt);
+      const br = TIERS[bt].radius;
       const sumR = r + br;
 
       const ocX = startX - body.position.x;
       const ocY = DROP_Y - body.position.y;
-      // Solve |oc + t*dir|^2 = sumR^2 (dir is unit vector)
       const b = ocX * dirX + ocY * dirY;
       const c = ocX * ocX + ocY * ocY - sumR * sumR;
       const disc = b * b - c;
@@ -719,39 +856,94 @@ export class ChristmasMergeGame {
     const landX = Math.max(r + 3, Math.min(BOARD_WIDTH - r - 3, startX + dirX * bestT));
     const landY = Math.max(DROP_Y, Math.min(FLOOR_Y - r, DROP_Y + dirY * bestT));
 
-    const isWild = tier === WILD_TIER || hitBody?.ornamentTier === WILD_TIER;
-    const canMerge = hitBody !== null && (isWild || hitBody.ornamentTier === tier);
-
     return {
       x: landX,
       y: landY,
       hitBody,
-      canMerge,
-      isWildUpgrade: hitBody !== null && isWild,
+      canMerge: hitBody !== null && hitBody.ornamentTier === tier,
     };
   }
 
-  private applySameTierMagnet(): void {
+  /**
+   * Physics step helper:
+   * 1. Active Christmas Magnet Magic pulling same-tier ornaments energetically together!
+   * 2. Gentle warm Christmas breeze nudging only tiny light ornaments (Tier 0–2) during breeze events!
+   * 3. Subtle near-contact twin magnet assist so touching twins never stall 2px apart!
+   */
+  private applyMagicAndWeatherForces(): void {
+    // 1. Active Magnet Magic Storm
+    if (this.activeMagnet) {
+      const { tier, anchor } = this.activeMagnet;
+      const peers = Array.from(this.bodies).filter((b) => b.ornamentTier === tier && !b.merging);
+      if (peers.length < 2) {
+        this.activeMagnet = null;
+      } else {
+        const target = this.bodies.has(anchor) && !anchor.merging ? anchor : peers[0];
+        this.activeMagnet.anchor = target;
+
+        for (const peer of peers) {
+          if (peer === target) continue;
+          const dx = target.position.x - peer.position.x;
+          const dy = target.position.y - peer.position.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist > 2) {
+            const nx = dx / dist;
+            const ny = dy / dist;
+            // Strong smooth magnetic pull + slight lift to roll cleanly over obstacles, capped for anti-tunneling
+            const forceMag = 0.0046 * peer.mass;
+            Matter.Body.applyForce(peer, peer.position, {
+              x: nx * forceMag,
+              y: ny * forceMag - 0.0012 * peer.mass,
+            });
+            // Subtle reciprocal pull on anchor so both meet halfway dynamically
+            Matter.Body.applyForce(target, target.position, {
+              x: -nx * 0.0018 * target.mass,
+              y: -ny * 0.0014 * target.mass,
+            });
+            // Clamp max speed to guarantee zero tunneling through walls or ornaments
+            const maxSpeed = 12;
+            const spd = Math.hypot(peer.velocity.x, peer.velocity.y);
+            if (spd > maxSpeed) {
+              Matter.Body.setVelocity(peer, {
+                x: (peer.velocity.x / spd) * maxSpeed,
+                y: (peer.velocity.y / spd) * maxSpeed,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Gentle Christmas Breeze Event (only playfully nudges light small ornaments Tier 0–2!)
+    if (this.breezeEvent) {
+      const strength = 0.00052 * this.breezeEvent.dir;
+      for (const b of this.bodies) {
+        const t = b.ornamentTier;
+        if (t === undefined || t > 2 || !b.hasCollided) continue;
+        // Smaller ornaments catch more breeze (Tier 0 > Tier 1 > Tier 2)
+        const factor = 1.25 - t * 0.35;
+        Matter.Body.applyForce(b, b.position, {
+          x: strength * factor * b.mass,
+          y: 0,
+        });
+      }
+    }
+
+    // 3. Subtle near-contact twin snap assist
     const list = Array.from(this.bodies);
     for (let i = 0; i < list.length; i++) {
       const a = list[i];
       if (a.merging || a.ornamentTier === undefined) continue;
-      const ra = getRadiusForTier(a.ornamentTier);
+      const ra = TIERS[a.ornamentTier].radius;
 
       for (let j = i + 1; j < list.length; j++) {
         const b = list[j];
-        if (b.merging || b.ornamentTier === undefined) continue;
-        const isPair =
-          a.ornamentTier === b.ornamentTier ||
-          a.ornamentTier === WILD_TIER ||
-          b.ornamentTier === WILD_TIER;
-        if (!isPair) continue;
+        if (b.merging || b.ornamentTier !== a.ornamentTier) continue;
 
-        const rb = getRadiusForTier(b.ornamentTier);
         const dx = b.position.x - a.position.x;
         const dy = b.position.y - a.position.y;
         const dist = Math.hypot(dx, dy);
-        const gap = dist - (ra + rb);
+        const gap = dist - ra * 2;
 
         const maxGap = 10;
         if (gap > 0 && gap < maxGap && dist > 1) {
@@ -765,17 +957,86 @@ export class ChristmasMergeGame {
     }
   }
 
-  private advanceWildCharge(): void {
-    if (this.wildQueued || this.currentTier === WILD_TIER || this.nextTier === WILD_TIER) return;
-    this.wildCharge += 1;
-    if (this.wildCharge >= MERGES_FOR_WILD) {
-      this.wildCharge = 0;
-      this.wildQueued = true;
-      // Immediately promote upcoming `nextTier` into the Wild Gift Orb so player sees it right away!
-      this.nextTier = WILD_TIER;
-      this.wildQueued = false;
-      this.callbacks.onWildReady();
+  private advanceMagnetCharge(): void {
+    if (this.magnetCharges >= MAX_MAGNET_STOCK) return;
+    this.magnetProgress += 1;
+    if (this.magnetProgress >= MERGES_FOR_MAGNET) {
+      this.magnetProgress = 0;
+      this.magnetCharges = Math.min(MAX_MAGNET_STOCK, this.magnetCharges + 1);
+      this.callbacks.onMagnetCharged();
     }
+  }
+
+  private updateAmbientChristmasEvents(dt: number): void {
+    if (!this.started || this.isGameOver) return;
+
+    // Update active Sleigh flyby
+    if (this.sleighEvent) {
+      this.sleighEvent.progress += dt / this.sleighEvent.duration;
+      if (!this.sleighEvent.droppedReward && this.sleighEvent.progress >= 0.48) {
+        this.sleighEvent.droppedReward = true;
+        this.grantSleighAirdropReward();
+      }
+      if (this.sleighEvent.progress >= 1) {
+        this.sleighEvent = null;
+      }
+    }
+
+    // Update active Gentle Breeze
+    if (this.breezeEvent) {
+      this.breezeEvent.remaining -= dt;
+      if (this.breezeEvent.remaining <= 0) {
+        this.breezeEvent = null;
+      }
+    }
+
+    // Tick 35–90s random event timer when no event is active
+    if (!this.sleighEvent && !this.breezeEvent && this.bodies.size >= 3) {
+      this.nextEventCountdown -= dt;
+      if (this.nextEventCountdown <= 0) {
+        this.nextEventCountdown = pickNextEventDelay();
+        // 55% Santa's Sleigh Airdrop, 45% Gentle Winter Breeze
+        if (Math.random() < 0.55) {
+          this.sleighEvent = {
+            dir: Math.random() < 0.5 ? 1 : -1,
+            progress: 0,
+            duration: 3.6,
+            droppedReward: false,
+          };
+        } else {
+          const dir: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
+          this.breezeEvent = {
+            dir,
+            remaining: 4.5,
+            duration: 4.5,
+          };
+          this.callbacks.onBreezeStart(dir);
+        }
+      }
+    }
+  }
+
+  private grantSleighAirdropReward(): void {
+    const roll = Math.random();
+    let rewardText = '';
+    if (roll < 0.36 && this.magnetCharges < MAX_MAGNET_STOCK) {
+      this.magnetCharges += 1;
+      rewardText = '+1 次 🧲 圣诞磁力';
+    } else if (roll < 0.65) {
+      this.rerollsLeft += 1;
+      rewardText = '+1 次 ✨ 换挂件';
+    } else if (roll < 0.85) {
+      this.shakesLeft += 1;
+      rewardText = '+1 次 ❄️ 摇一摇';
+    } else {
+      this.feverRemaining = Math.max(this.feverRemaining, FEVER_DURATION_SEC);
+      rewardText = '8 秒 ✨ 极光双倍 ×2';
+    }
+
+    // Sparkling gold shower at upper center where Santa passed!
+    this.effects.spawnMergeBurst(BOARD_WIDTH / 2, 54, 0, 0, 1);
+    this.callbacks.onSleighGift(rewardText);
+    this.emitSnapshot();
   }
 
   private processPendingMerges(now: number): void {
@@ -784,25 +1045,15 @@ export class ChristmasMergeGame {
 
     for (const [a, b] of queue) {
       if (!this.bodies.has(a) || !this.bodies.has(b)) continue;
-      const ta = a.ornamentTier ?? 0;
-      const tb = b.ornamentTier ?? 0;
+      const tier = a.ornamentTier ?? 0;
 
-      const isWildMerge = ta === WILD_TIER || tb === WILD_TIER;
-      let spawnX = (a.position.x + b.position.x) / 2;
-      let spawnY = (a.position.y + b.position.y) / 2;
-      let targetTier = ta;
-
-      if (isWildMerge) {
-        if (ta === WILD_TIER && tb === WILD_TIER) {
-          // Two Wild Orbs fuse into a Chubby Snowman!
-          targetTier = 4; // +1 -> 5
-        } else {
-          const normalBody = ta === WILD_TIER ? b : a;
-          targetTier = normalBody.ornamentTier ?? 0;
-          spawnX = normalBody.position.x;
-          spawnY = normalBody.position.y;
-        }
+      // If this merge fulfilled our active Magnet spell, let the storm finish cleanly!
+      if (this.activeMagnet && this.activeMagnet.tier === tier) {
+        this.activeMagnet.remaining = Math.min(this.activeMagnet.remaining, 0.25);
       }
+
+      const mx = (a.position.x + b.position.x) / 2;
+      const my = (a.position.y + b.position.y) / 2;
 
       Matter.Composite.remove(this.engine.world, a);
       Matter.Composite.remove(this.engine.world, b);
@@ -816,7 +1067,6 @@ export class ChristmasMergeGame {
       }
       this.lastMergeTime = now;
 
-      // Trigger 8-second Aurora x2 Fever on Combo x3+!
       if (this.comboCount >= 3) {
         const wasActive = this.feverRemaining > 0;
         this.feverRemaining = FEVER_DURATION_SEC;
@@ -827,9 +1077,9 @@ export class ChristmasMergeGame {
 
       const feverMult = this.feverRemaining > 0 ? 2 : 1;
 
-      if (targetTier < MAX_TIER) {
-        const nextTier = targetTier + 1;
-        const mergedBody = this.createOrnamentBody(nextTier, spawnX, spawnY, 0.56, 7.2);
+      if (tier < MAX_TIER) {
+        const nextTier = tier + 1;
+        const mergedBody = this.createOrnamentBody(nextTier, mx, my, 0.56, 7.2);
         mergedBody.hasCollided = true;
         mergedBody.squashVel = -2.1;
 
@@ -850,16 +1100,26 @@ export class ChristmasMergeGame {
 
         const basePoints = TIERS[nextTier].score;
         const points = Math.round(basePoints * (1 + (this.comboCount - 1) * 0.25) * feverMult);
-        if (!isWildMerge) {
-          this.advanceWildCharge();
-        }
+        this.advanceMagnetCharge();
+
+        // Check if this is a high-tier 3D Blind-Box Showcase reveal!
+        const prevUnlockedEver = this.unlockedMaxTier;
+        const shouldRevealBlindBox =
+          nextTier >= BLIND_BOX_MIN_TIER && !this.runRevealedTiers.has(nextTier);
+
         this.addScore(points, nextTier);
 
         this.effects.spawnMergeBurst(mergedBody.position.x, mergedBody.position.y, nextTier, points, this.comboCount);
-        if (isWildMerge) {
-          this.callbacks.onWildUpgrade(nextTier, points);
-        } else {
-          this.callbacks.onMerge(nextTier, this.comboCount, points);
+        this.callbacks.onMerge(nextTier, this.comboCount, points);
+
+        if (shouldRevealBlindBox) {
+          this.runRevealedTiers.add(nextTier);
+          this.callbacks.onBlindBoxUnlock({
+            tier: nextTier,
+            isFirstTimeEver: nextTier > prevUnlockedEver,
+            unlockedCount: Math.min(TIERS.length, this.getUnlockedMaxTier() + 1),
+            totalTiers: TIERS.length,
+          });
         }
 
         if (nextTier === MAX_TIER) {
@@ -870,15 +1130,11 @@ export class ChristmasMergeGame {
           }
         }
       } else {
-        const points = (isWildMerge ? 2048 : 4096) * feverMult;
+        const points = 4096 * feverMult;
         this.addScore(points, MAX_TIER);
-        this.effects.spawnMergeBurst(spawnX, spawnY, MAX_TIER, points, this.comboCount);
+        this.effects.spawnMergeBurst(mx, my, MAX_TIER, points, this.comboCount);
         this.effects.spawnGrandCelebration(BOARD_WIDTH, BOARD_HEIGHT);
-        if (isWildMerge) {
-          this.callbacks.onWildUpgrade(MAX_TIER, points);
-        } else {
-          this.callbacks.onMerge(MAX_TIER, this.comboCount, points);
-        }
+        this.callbacks.onMerge(MAX_TIER, this.comboCount, points);
       }
     }
   }
@@ -910,7 +1166,7 @@ export class ChristmasMergeGame {
       if (!body.hasCollided && age < 1300) continue;
       if (age < 750 && body.velocity.y > 0.8) continue;
 
-      const topEdge = body.position.y - getRadiusForTier(tier);
+      const topEdge = body.position.y - TIERS[tier].radius;
       if (topEdge < DANGER_Y) {
         breaching = true;
         break;
@@ -923,6 +1179,8 @@ export class ChristmasMergeGame {
       if (this.dangerElapsed >= DANGER_HOLD_SECONDS) {
         this.isGameOver = true;
         this.dangerElapsed = DANGER_HOLD_SECONDS;
+        this.magnetSelecting = false;
+        this.activeMagnet = null;
         this.emitSnapshot();
         this.callbacks.onGameOver(this.getSnapshot());
         return;
@@ -945,6 +1203,13 @@ export class ChristmasMergeGame {
 
     if (this.previewPop < 1) {
       this.previewPop = Math.min(1, this.previewPop + dt * 3.8);
+    }
+
+    if (this.activeMagnet) {
+      this.activeMagnet.remaining -= dt;
+      if (this.activeMagnet.remaining <= 0) {
+        this.activeMagnet = null;
+      }
     }
 
     if (this.feverRemaining > 0) {
@@ -982,14 +1247,17 @@ export class ChristmasMergeGame {
       }
     }
 
+    const breezeWind = this.breezeEvent ? this.breezeEvent.dir * 68 : 0;
     for (const m of this.motes) {
       m.phase += dt * 1.1;
       m.y += m.speedY * dt;
-      m.x += Math.sin(m.phase) * 7 * dt;
+      m.x += (Math.sin(m.phase) * 7 + breezeWind) * dt;
       if (m.y > BOARD_HEIGHT + 6) {
         m.y = -6;
         m.x = Math.random() * BOARD_WIDTH;
       }
+      if (m.x < -8) m.x = BOARD_WIDTH + 6;
+      if (m.x > BOARD_WIDTH + 8) m.x = -6;
     }
   }
 
@@ -1003,10 +1271,11 @@ export class ChristmasMergeGame {
     }
 
     if (!this.isGameOver) {
+      this.updateAmbientChristmasEvents(rawDt);
       this.physicsAccumulator += rawDt * 1000;
       while (this.physicsAccumulator >= FIXED_STEP_MS) {
         this.applyTiltedGravity();
-        this.applySameTierMagnet();
+        this.applyMagicAndWeatherForces();
         Matter.Engine.update(this.engine, FIXED_STEP_MS);
         this.processPendingMerges(now);
         this.physicsAccumulator -= FIXED_STEP_MS;
@@ -1239,7 +1508,6 @@ export class ChristmasMergeGame {
     ctx.fillStyle = trim;
     ctx.fillRect(0, BOARD_HEIGHT - 3, BOARD_WIDTH, 3);
 
-    // Sleek glowing spirit-level gravity indicator along bottom lip when tilt mode is active
     if (this.tiltEnabled) {
       const beadX = BOARD_WIDTH / 2 + this.currentTiltX * 110;
       const beadGlow = ctx.createRadialGradient(beadX, BOARD_HEIGHT - 2, 1, beadX, BOARD_HEIGHT - 2, 24);
@@ -1256,6 +1524,123 @@ export class ChristmasMergeGame {
     }
   }
 
+  private drawSleighFlyby(ctx: CanvasRenderingContext2D): void {
+    if (!this.sleighEvent) return;
+    const { dir, progress } = this.sleighEvent;
+    const x = dir === 1 ? -40 + progress * (BOARD_WIDTH + 80) : BOARD_WIDTH + 40 - progress * (BOARD_WIDTH + 80);
+    const y = 52 + Math.sin(progress * Math.PI * 2) * 8;
+
+    ctx.save();
+    // Shimmering stardust trail behind Santa's sleigh
+    for (let i = 1; i <= 10; i++) {
+      const tx = x - dir * i * 9;
+      const ty = y + Math.sin((progress - i * 0.015) * Math.PI * 2) * 8 + (i % 2 === 0 ? 3 : -2);
+      const alpha = (1 - i / 11) * 0.72;
+      ctx.fillStyle = `rgba(255, 232, 138, ${alpha})`;
+      ctx.beginPath();
+      ctx.arc(tx, ty, 2.4 - i * 0.16, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.translate(x, y);
+    ctx.scale(dir, 1);
+
+    // Soft warm glow around sleigh silhouette
+    const halo = ctx.createRadialGradient(0, 0, 2, 0, 0, 26);
+    halo.addColorStop(0, 'rgba(255, 228, 130, 0.55)');
+    halo.addColorStop(1, 'rgba(255, 228, 130, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(0, 0, 26, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Stylized golden sleigh + leaping reindeer
+    ctx.fillStyle = '#ffe384';
+    ctx.strokeStyle = '#ffd257';
+    ctx.lineWidth = 1.4;
+    // Sleigh runner & body
+    ctx.beginPath();
+    ctx.moveTo(-18, 6);
+    ctx.quadraticCurveTo(-8, 8, 2, 5);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.rect(-16, -2, 14, 7);
+    ctx.fill();
+    // Tiny Santa silhouette
+    ctx.beginPath();
+    ctx.arc(-11, -5, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    // Reins + leaping lead reindeer
+    ctx.beginPath();
+    ctx.moveTo(-2, 0);
+    ctx.lineTo(14, -2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(15, -1, 5.5, 2.8, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(20, -4, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+    // Tiny glowing red Rudolph nose!
+    ctx.fillStyle = '#ff4d5e';
+    ctx.beginPath();
+    ctx.arc(22.5, -4, 1.3, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  private drawBreezeRibbons(ctx: CanvasRenderingContext2D): void {
+    if (!this.breezeEvent) return;
+    const { dir, remaining, duration } = this.breezeEvent;
+    const env = Math.min(1, Math.min(remaining, duration - remaining) * 1.4);
+
+    ctx.save();
+    ctx.strokeStyle = `rgba(210, 244, 255, ${0.26 * env})`;
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 4; i++) {
+      const baseY = 140 + i * 86;
+      const offset = ((this.pulseClock * 165 * dir + i * 95) % (BOARD_WIDTH + 140)) - 70;
+      const sx = dir === 1 ? offset : BOARD_WIDTH - offset;
+      ctx.beginPath();
+      ctx.moveTo(sx - 50 * dir, baseY);
+      ctx.quadraticCurveTo(sx, baseY - 12, sx + 55 * dir, baseY + 4);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawMagnetArcs(ctx: CanvasRenderingContext2D): void {
+    if (!this.activeMagnet) return;
+    const { tier, anchor } = this.activeMagnet;
+    const peers = Array.from(this.bodies).filter((b) => b.ornamentTier === tier && !b.merging);
+    if (peers.length < 2) return;
+    const target = this.bodies.has(anchor) && !anchor.merging ? anchor : peers[0];
+
+    ctx.save();
+    for (const peer of peers) {
+      if (peer === target) continue;
+      const mx = (peer.position.x + target.position.x) / 2;
+      const my = (peer.position.y + target.position.y) / 2 - 18 * Math.sin(this.pulseClock * 10);
+
+      // Luminous golden-violet magnetic arc connecting twins
+      ctx.beginPath();
+      ctx.moveTo(peer.position.x, peer.position.y);
+      ctx.quadraticCurveTo(mx, my, target.position.x, target.position.y);
+      ctx.strokeStyle = 'rgba(255, 224, 118, 0.85)';
+      ctx.lineWidth = 3.2;
+      ctx.shadowColor = '#ffd54f';
+      ctx.shadowBlur = 12;
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   private drawDropStar(ctx: CanvasRenderingContext2D, x: number, y: number): void {
     ctx.save();
     ctx.translate(x, y);
@@ -1269,32 +1654,6 @@ export class ChristmasMergeGame {
     }
     ctx.closePath();
     ctx.fill();
-    ctx.restore();
-  }
-
-  private drawWildAura(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
-    const pulse = 1 + Math.sin(this.pulseClock * 6.5) * 0.08;
-    const glow = ctx.createRadialGradient(x, y, r * 0.65, x, y, r * 1.65 * pulse);
-    glow.addColorStop(0, 'rgba(255, 228, 122, 0.56)');
-    glow.addColorStop(0.55, 'rgba(255, 118, 148, 0.25)');
-    glow.addColorStop(1, 'rgba(255, 228, 122, 0)');
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(x, y, r * 1.65 * pulse, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Orbiting mini golden star sparkles around Wild Gift Orb
-    ctx.save();
-    ctx.translate(x, y);
-    for (let i = 0; i < 3; i++) {
-      const a = this.pulseClock * 2.4 + (i * Math.PI * 2) / 3;
-      const sx = Math.cos(a) * (r + 5);
-      const sy = Math.sin(a) * (r + 5);
-      ctx.fillStyle = '#fff5b8';
-      ctx.beginPath();
-      ctx.arc(sx, sy, 2, 0, Math.PI * 2);
-      ctx.fill();
-    }
     ctx.restore();
   }
 
@@ -1316,7 +1675,6 @@ export class ChristmasMergeGame {
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
 
-    // Warm emerald-gold aurora glow during Fever x2 mode!
     if (this.feverRemaining > 0) {
       const feverAlpha = 0.14 + 0.06 * Math.sin(this.pulseClock * 6);
       const fg = ctx.createRadialGradient(
@@ -1331,6 +1689,12 @@ export class ChristmasMergeGame {
       fg.addColorStop(0.55, `rgba(74, 228, 168, ${feverAlpha * 0.8})`);
       fg.addColorStop(1, 'rgba(255, 224, 118, 0)');
       ctx.fillStyle = fg;
+      ctx.fillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+    }
+
+    // Soft violet-gold tint while choosing Magnet target
+    if (this.magnetSelecting) {
+      ctx.fillStyle = 'rgba(22, 12, 48, 0.35)';
       ctx.fillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
     }
 
@@ -1363,8 +1727,10 @@ export class ChristmasMergeGame {
       ctx.fill();
     }
 
+    this.drawBreezeRibbons(ctx);
     this.drawSnowbankPedestal(ctx);
     this.drawFairyLights(ctx);
+    this.drawSleighFlyby(ctx);
 
     const dangerRatio = Math.min(1, this.dangerElapsed / DANGER_HOLD_SECONDS);
     const dangerAlpha = dangerRatio > 0 ? 0.62 + Math.sin(this.pulseClock * 14) * 0.32 : 0.34;
@@ -1391,8 +1757,8 @@ export class ChristmasMergeGame {
     ctx.restore();
 
     let predicted: LandingPrediction | null = null;
-    if (this.started && !this.isGameOver && this.canDrop) {
-      const r = getRadiusForTier(this.currentTier);
+    if (this.started && !this.isGameOver && this.canDrop && !this.magnetSelecting) {
+      const r = TIERS[this.currentTier].radius;
       const x = this.clampAimX(this.aimX, this.currentTier);
       predicted = this.predictLanding(x, this.currentTier);
 
@@ -1420,9 +1786,7 @@ export class ChristmasMergeGame {
         ctx.beginPath();
         ctx.arc(predicted.x, predicted.y, r - 1, 0, Math.PI * 2);
         if (predicted.canMerge) {
-          ctx.fillStyle = predicted.isWildUpgrade
-            ? `rgba(255, 130, 152, ${0.22 * pulse})`
-            : `rgba(255, 224, 110, ${0.18 * pulse})`;
+          ctx.fillStyle = `rgba(255, 224, 110, ${0.18 * pulse})`;
           ctx.fill();
           ctx.setLineDash([5, 4]);
           ctx.strokeStyle = `rgba(255, 234, 130, ${0.94 * pulse})`;
@@ -1436,10 +1800,9 @@ export class ChristmasMergeGame {
           ctx.textBaseline = 'middle';
           ctx.lineWidth = 3;
           ctx.strokeStyle = 'rgba(10, 22, 36, 0.85)';
-          const label = predicted.isWildUpgrade ? '🎁 撞中升1阶！' : '✨ 可合成';
-          ctx.strokeText(label, predicted.x, tagY);
-          ctx.fillStyle = predicted.isWildUpgrade ? '#ffd3e0' : '#ffe878';
-          ctx.fillText(label, predicted.x, tagY);
+          ctx.strokeText('✨ 可合成', predicted.x, tagY);
+          ctx.fillStyle = '#ffe878';
+          ctx.fillText('✨ 可合成', predicted.x, tagY);
         } else {
           ctx.fillStyle = 'rgba(255, 246, 220, 0.1)';
           ctx.fill();
@@ -1460,25 +1823,49 @@ export class ChristmasMergeGame {
       this.drawDropStar(ctx, x, Math.max(10, DROP_Y - r - 3));
 
       const sway = Math.sin(this.pulseClock * 3.1) * 0.055;
-      if (this.currentTier === WILD_TIER) {
-        this.drawWildAura(ctx, x, DROP_Y, r);
-        drawWildGiftSprite(ctx, x, DROP_Y, r, sway, this.previewPop, this.previewPop, true);
-      } else {
-        drawTierSprite(ctx, this.currentTier, x, DROP_Y, sway, this.previewPop, this.previewPop, undefined, true);
-      }
+      drawTierSprite(ctx, this.currentTier, x, DROP_Y, sway, this.previewPop, this.previewPop, undefined, true);
       ctx.restore();
     }
+
+    const selectableTiers = this.magnetSelecting ? this.getMagnetizableTiers() : null;
 
     for (const body of this.bodies) {
       const tier = body.ornamentTier;
       if (tier === undefined) continue;
-      const r = getRadiusForTier(tier);
+      const r = TIERS[tier].radius;
       const pop = body.popScale ?? 1;
       const sq = body.squash ?? 0;
       const sx = pop * (1 - sq);
       const sy = pop * (1 + sq);
 
-      if (predicted?.canMerge && predicted.hitBody === body) {
+      // Highlight magnet-selectable pairs with pulsing golden-magenta magic rings!
+      if (selectableTiers && selectableTiers.has(tier)) {
+        const pulse = 1 + Math.sin(this.pulseClock * 9) * 0.08;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(body.position.x, body.position.y, (r + 4) * pulse, 0, Math.PI * 2);
+        ctx.strokeStyle = '#ffe578';
+        ctx.lineWidth = 2.6;
+        ctx.shadowColor = '#ff7ab8';
+        ctx.shadowBlur = 12;
+        ctx.stroke();
+        ctx.restore();
+      } else if (this.activeMagnet && this.activeMagnet.tier === tier) {
+        const glow = ctx.createRadialGradient(
+          body.position.x,
+          body.position.y,
+          r * 0.6,
+          body.position.x,
+          body.position.y,
+          r * 1.5
+        );
+        glow.addColorStop(0, 'rgba(255, 228, 122, 0.65)');
+        glow.addColorStop(1, 'rgba(255, 118, 180, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(body.position.x, body.position.y, r * 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (predicted?.canMerge && predicted.hitBody === body) {
         const pulse = 1 + Math.sin(this.pulseClock * 8) * 0.06;
         const glow = ctx.createRadialGradient(
           body.position.x,
@@ -1488,18 +1875,12 @@ export class ChristmasMergeGame {
           body.position.y,
           r * 1.38 * pulse
         );
-        glow.addColorStop(0, predicted.isWildUpgrade ? 'rgba(255, 168, 188, 0.62)' : 'rgba(255, 232, 122, 0.55)');
+        glow.addColorStop(0, 'rgba(255, 232, 122, 0.55)');
         glow.addColorStop(1, 'rgba(255, 232, 122, 0)');
         ctx.fillStyle = glow;
         ctx.beginPath();
         ctx.arc(body.position.x, body.position.y, r * 1.38 * pulse, 0, Math.PI * 2);
         ctx.fill();
-      }
-
-      if (tier === WILD_TIER) {
-        this.drawWildAura(ctx, body.position.x, body.position.y, r);
-        drawWildGiftSprite(ctx, body.position.x, body.position.y, r, body.angle, sx, sy, true);
-        continue;
       }
 
       if (tier === MAX_TIER) {
@@ -1520,9 +1901,18 @@ export class ChristmasMergeGame {
         ctx.fill();
       }
 
-      drawTierSprite(ctx, tier, body.position.x, body.position.y, body.angle, sx, sy, undefined, true);
+      // Dim non-selectable ornaments gently during magnet selection so valid pairs pop immediately!
+      if (selectableTiers && !selectableTiers.has(tier)) {
+        ctx.save();
+        ctx.globalAlpha = 0.42;
+        drawTierSprite(ctx, tier, body.position.x, body.position.y, body.angle, sx, sy, undefined, false);
+        ctx.restore();
+      } else {
+        drawTierSprite(ctx, tier, body.position.x, body.position.y, body.angle, sx, sy, undefined, true);
+      }
     }
 
+    this.drawMagnetArcs(ctx);
     this.effects.render(ctx);
     ctx.restore();
   }

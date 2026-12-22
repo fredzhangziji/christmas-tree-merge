@@ -87,7 +87,7 @@
           </div>
         </header>
 
-        <!-- 纤细圣诞电台切歌条 + 重力倾斜开关 + 万能礼盒充能 -->
+        <!-- 纤细圣诞电台切歌条 + 重力倾斜开关 + 圣诞磁力魔法 -->
         <div class="music-bar">
           <div class="music-left">
             <span class="music-note" id="music-note" aria-hidden="true">♪</span>
@@ -101,10 +101,10 @@
               <span aria-hidden="true">🧭</span>
               <span id="tilt-label">重力</span>
             </button>
-            <div id="wild-pill" class="wild-pill" title="每累计合成 12 次送一颗万能升级礼盒球">
-              <span class="wild-icon">🎁</span>
-              <span id="wild-text">0/12</span>
-            </div>
+            <button id="btn-magnet" class="magnet-btn ready" type="button" title="点击后选择场上同款挂件触发磁力互吸">
+              <span aria-hidden="true">🧲</span>
+              <span id="magnet-text">磁力×1</span>
+            </button>
           </div>
         </div>
 
@@ -121,6 +121,20 @@
             <span class="corner-ornament tr" aria-hidden="true">✦</span>
             <span class="corner-ornament bl" aria-hidden="true">✦</span>
             <span class="corner-ornament br" aria-hidden="true">✦</span>
+
+            <!-- 磁力选球施法提示条 -->
+            <div id="magnet-banner" class="magnet-banner hidden">
+              🧲 点选任意发光挂件，同款瞬间互吸！（点空白取消）
+            </div>
+
+            <!-- 高阶挂件首次解锁 3D 盲盒开箱特写卡 -->
+            <div id="blindbox-card" class="blindbox-card hidden" role="status">
+              <div class="blindbox-rays" aria-hidden="true"></div>
+              <div id="blindbox-badge" class="blindbox-badge">✨ 新盲盒解锁</div>
+              <img id="blindbox-img" class="blindbox-img" alt="新解锁圣诞盲盒" />
+              <div id="blindbox-name" class="blindbox-name">胖雪人</div>
+              <div id="blindbox-progress" class="blindbox-progress">图鉴收集 6 / 11</div>
+            </div>
 
             <!-- 极光双倍得分时刻徽章 -->
             <div id="fever-pill" class="fever-pill hidden">
@@ -146,7 +160,7 @@
                 <img id="start-logo" class="start-logo" alt="圣诞礼盒徽章" />
                 <div class="badge">MERRY CHRISTMAS</div>
                 <h1 class="game-title">合成大圣诞树</h1>
-                <p class="game-sub">单指滑瞄准落点，松手立刻合成<br />12 合送<strong>🎁 万能礼盒</strong> · 3 连击<strong>双倍分</strong></p>
+                <p class="game-sub">单指滑瞄准落点，松手立刻合成<br />用<strong>🧲 圣诞磁力</strong>同款互吸 · 解锁 11 阶盲盒</p>
                 <div id="start-preview-row" class="preview-chain"></div>
                 <button id="btn-start" class="primary-btn" type="button">
                   开启圣诞合成 🎄

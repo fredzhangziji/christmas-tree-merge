@@ -74,44 +74,6 @@ export function getLogoImage(): HTMLImageElement | null {
   return logoImage;
 }
 
-export function drawWildGiftSprite(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  radius: number,
-  angle = 0,
-  scaleX = 1,
-  scaleY = scaleX,
-  withShadow = false
-): void {
-  ctx.save();
-  ctx.translate(x, y);
-  if (angle !== 0) ctx.rotate(angle);
-  if (scaleX !== 1 || scaleY !== 1) ctx.scale(scaleX, scaleY);
-
-  if (withShadow) {
-    ctx.shadowColor = 'rgba(255, 214, 110, 0.55)';
-    ctx.shadowBlur = Math.max(8, radius * 0.35);
-    ctx.shadowOffsetY = 2;
-  }
-
-  if (logoImage && logoImage.complete && logoImage.naturalWidth > 0) {
-    const drawSize = radius / SPRITE_RADIUS_RATIO;
-    ctx.drawImage(logoImage, -drawSize / 2, -drawSize / 2, drawSize, drawSize);
-  } else {
-    const grad = ctx.createRadialGradient(-radius * 0.25, -radius * 0.25, radius * 0.1, 0, 0, radius);
-    grad.addColorStop(0, '#ff8594');
-    grad.addColorStop(0.6, '#d92638');
-    grad.addColorStop(1, '#8c1020');
-    ctx.beginPath();
-    ctx.arc(0, 0, radius, 0, Math.PI * 2);
-    ctx.fillStyle = grad;
-    ctx.fill();
-  }
-
-  ctx.restore();
-}
-
 export function drawTierSprite(
   ctx: CanvasRenderingContext2D,
   tier: number,

@@ -80,16 +80,18 @@ export class EffectsManager {
       maxLife: isGrand ? 0.65 : 0.38,
     });
 
-    this.texts.push({
-      x,
-      y: y - cfg.radius * 0.35,
-      text: `+${points}`,
-      subText: combo >= 2 ? `COMBO x${combo}!` : tier >= 7 ? cfg.name : undefined,
-      color: isGrand || combo >= 2 ? '#ffe570' : '#fff7e0',
-      life: isGrand ? 1.4 : 0.9,
-      maxLife: isGrand ? 1.4 : 0.9,
-      scale: isGrand ? 1.35 : combo >= 2 ? 1.15 : 1,
-    });
+    if (points > 0) {
+      this.texts.push({
+        x,
+        y: y - cfg.radius * 0.35,
+        text: `+${points}`,
+        subText: combo >= 2 ? `COMBO x${combo}!` : tier >= 7 ? cfg.name : undefined,
+        color: isGrand || combo >= 2 ? '#ffe570' : '#fff7e0',
+        life: isGrand ? 1.4 : 0.9,
+        maxLife: isGrand ? 1.4 : 0.9,
+        scale: isGrand ? 1.35 : combo >= 2 ? 1.15 : 1,
+      });
+    }
 
     if (tier >= 5 || combo >= 3) {
       this.triggerShake(isGrand ? 0.42 : 0.16, isGrand ? 8 : Math.min(5, 2 + tier * 0.3));

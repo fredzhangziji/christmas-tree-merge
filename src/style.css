@@ -345,27 +345,148 @@ body {
   box-shadow: 0 0 10px rgba(76, 224, 154, 0.42);
 }
 
-.wild-pill {
+.magnet-btn {
   flex-shrink: 0;
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid rgba(255, 224, 152, 0.28);
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   font-size: 10px;
   font-weight: 800;
+  line-height: 1.3;
   color: #f7e9cb;
+  cursor: pointer;
   white-space: nowrap;
+  transition: transform 0.1s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
 
-.wild-pill.ready {
-  background: linear-gradient(180deg, rgba(242, 77, 94, 0.9), rgba(188, 32, 52, 0.92));
+.magnet-btn:active {
+  transform: scale(0.93);
+}
+
+.magnet-btn.ready {
+  background: linear-gradient(180deg, rgba(224, 62, 108, 0.92), rgba(162, 26, 74, 0.94));
   border-color: #ffe285;
+  color: #fffaf0;
+  box-shadow: 0 0 10px rgba(255, 130, 178, 0.45);
+}
+
+.magnet-btn.selecting {
+  background: linear-gradient(180deg, #ffda6b, #d98e16);
+  border-color: #ffffff;
+  color: #261404;
+  box-shadow: 0 0 14px rgba(255, 224, 118, 0.78);
+  animation: pulseDot 0.7s infinite alternate;
+}
+
+.magnet-banner {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 90%;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(164, 30, 82, 0.94), rgba(112, 18, 58, 0.95));
+  border: 1.5px solid #ffe488;
+  color: #fffaf0;
+  font-size: 11px;
+  font-weight: 800;
+  text-align: center;
+  pointer-events: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  z-index: 4;
+}
+
+/* Non-blocking 3D Blind-Box Showcase Reveal Card */
+.blindbox-card {
+  position: absolute;
+  top: 22%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 214px;
+  padding: 14px 14px 12px;
+  border-radius: 24px;
+  background: linear-gradient(180deg, rgba(28, 54, 82, 0.95) 0%, rgba(15, 31, 52, 0.97) 100%);
+  border: 2px solid #ffe285;
+  box-shadow:
+    0 16px 38px rgba(4, 10, 22, 0.65),
+    0 0 28px rgba(255, 220, 120, 0.35),
+    inset 0 1px 0 rgba(255, 250, 232, 0.4);
+  text-align: center;
+  overflow: hidden;
+  z-index: 6;
+  cursor: pointer;
+  animation: blindBoxPop 0.42s cubic-bezier(0.22, 1.32, 0.36, 1);
+}
+
+@keyframes blindBoxPop {
+  0% { opacity: 0; transform: translateX(-50%) scale(0.62) translateY(18px); }
+  100% { opacity: 1; transform: translateX(-50%) scale(1) translateY(0); }
+}
+
+.blindbox-rays {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 240px;
+  height: 240px;
+  margin-left: -120px;
+  margin-top: -120px;
+  background: repeating-conic-gradient(
+    from 0deg,
+    rgba(255, 228, 134, 0.14) 0deg 15deg,
+    transparent 15deg 30deg
+  );
+  animation: spinRays 12s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes spinRays {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.blindbox-badge {
+  position: relative;
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #f24b5c, #b82032);
+  border: 1px solid rgba(255, 228, 152, 0.8);
   color: #fff9e8;
-  box-shadow: 0 0 12px rgba(255, 214, 118, 0.45);
-  animation: pulseDot 0.9s infinite alternate;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.6px;
+}
+
+.blindbox-img {
+  position: relative;
+  width: 100px;
+  height: 100px;
+  margin: 6px auto 4px;
+  display: block;
+  object-fit: contain;
+  filter: drop-shadow(0 8px 16px rgba(6, 12, 24, 0.55));
+}
+
+.blindbox-name {
+  position: relative;
+  font-size: 18px;
+  font-weight: 900;
+  color: #ffe588;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+.blindbox-progress {
+  position: relative;
+  margin-top: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(242, 246, 255, 0.86);
 }
 
 .fever-pill {
