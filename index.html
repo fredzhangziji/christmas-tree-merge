@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="format-detection" content="telephone=no" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="theme-color" content="#0b1b2b" />
+    <title>合成大圣诞树 · 圣诞H5小游戏</title>
+    <meta
+      name="description"
+      content="手指轻滑掉落圣诞挂件，一路合出璀璨大圣诞树！支持生成圣诞战绩海报发朋友圈挑战好友。"
+    />
+    <meta property="og:title" content="合成大圣诞树 🎄 来挑战你的圣诞最高分！" />
+    <meta
+      property="og:description"
+      content="从金色小铃铛一路合到璀璨大圣诞树，看看你能解锁哪一层圣诞奇迹！"
+    />
+    <meta property="og:type" content="website" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%230d2438'/%3E%3Cpolygon points='32,8 16,32 24,32 13,48 51,48 40,32 48,32' fill='%231f8a5b'/%3E%3Crect x='28' y='48' width='8' height='8' rx='2' fill='%238c552b'/%3E%3Ccircle cx='32' cy='10' r='4' fill='%23ffd86b'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <!-- 背景三层逼真风雪画布 -->
+      <canvas id="snow-canvas" aria-hidden="true"></canvas>
+
+      <!-- 主游戏框架 -->
+      <main class="shell">
+        <!-- 顶部信息栏：全部带清晰中文标签，一眼看懂 -->
+        <header class="hud">
+          <div class="score-group">
+            <div class="score-card">
+              <span class="label">得分</span>
+              <span id="score-value" class="value">0</span>
+            </div>
+            <div class="score-card best">
+              <span class="label">最高</span>
+              <span id="best-value" class="value">0</span>
+            </div>
+          </div>
+
+          <div class="hud-right">
+            <div class="next-card" title="下一个掉落的挂件">
+              <span class="label">下个</span>
+              <div class="next-preview-wrap">
+                <canvas id="next-canvas" width="96" height="96"></canvas>
+              </div>
+            </div>
+            <div class="icon-actions">
+              <button id="btn-sound" class="icon-btn" type="button" aria-label="开关音效" title="声音开关">
+                <svg id="sound-icon-on" class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" fill-opacity="0.22" />
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                  <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                </svg>
+                <svg id="sound-icon-off" class="btn-svg hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" fill-opacity="0.18" />
+                  <line x1="22" y1="9" x2="16" y2="15" />
+                  <line x1="16" y1="9" x2="22" y2="15" />
+                </svg>
+                <span id="sound-label" class="btn-caption">音效</span>
+              </button>
+              <button id="btn-guide" class="icon-btn" type="button" aria-label="合成图鉴" title="查看11阶图鉴">
+                <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+                  <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" fill="currentColor" fill-opacity="0.18" />
+                  <path d="M12 6.5l1.1 2.2 2.4.35-1.75 1.7.42 2.4L12 12l-2.17 1.15.42-2.4-1.75-1.7 2.4-.35L12 6.5z" fill="#ffe07d" stroke="none" />
+                </svg>
+                <span class="btn-caption">图鉴</span>
+              </button>
+              <button id="btn-restart" class="icon-btn" type="button" aria-label="重新开始" title="重开一局">
+                <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                  <path d="M3 3v5h5" />
+                </svg>
+                <span class="btn-caption">重玩</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <!-- 来自好友的专属祝福横幅（URL带?from=时展示） -->
+        <div id="greeting-banner" class="greeting-banner hidden"></div>
+
+        <!-- 精致圣诞水晶展示盒 -->
+        <section class="stage-wrap">
+          <div class="stage-frame" id="stage-frame">
+            <canvas id="game-canvas"></canvas>
+
+            <!-- 装饰性鎏金四角星徽（不挡交互） -->
+            <span class="corner-ornament tl" aria-hidden="true">✦</span>
+            <span class="corner-ornament tr" aria-hidden="true">✦</span>
+            <span class="corner-ornament bl" aria-hidden="true">✦</span>
+            <span class="corner-ornament br" aria-hidden="true">✦</span>
+
+            <!-- 顶部危险警戒倒计时提示 -->
+            <div id="danger-pill" class="danger-pill hidden">
+              <span class="danger-dot"></span>
+              <span id="danger-text">快超出警戒线！</span>
+            </div>
+
+            <!-- 首次合出大圣诞树的庆祝横幅 -->
+            <div id="grand-toast" class="grand-toast hidden">
+              <div class="grand-toast-title">✨ 璀璨大圣诞树诞生！✨</div>
+              <div class="grand-toast-sub">圣诞奇迹达成，继续冲刺更高分！</div>
+            </div>
+
+            <!-- 开场遮罩（点击同时解锁微信端音频） -->
+            <div id="start-overlay" class="overlay">
+              <div class="overlay-card start-card">
+                <img id="start-logo" class="start-logo" alt="圣诞礼盒徽章" />
+                <div class="badge">MERRY CHRISTMAS</div>
+                <h1 class="game-title">合成大圣诞树</h1>
+                <p class="game-sub">单指左右滑瞄准落点，松手立刻合成<br />对准同款时会亮起<strong>金色合成提示</strong></p>
+                <div id="start-preview-row" class="preview-chain"></div>
+                <button id="btn-start" class="primary-btn" type="button">
+                  开启圣诞合成 🎄
+                </button>
+                <p class="hint-line">微信内建议开启声音，八音盒音效更有氛围</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 底部手机单手易按工具条 -->
+        <footer class="bottom-bar">
+          <button id="btn-shake" class="tool-btn" type="button">
+            <span class="tool-top">
+              <span class="tool-icon">❄️</span>
+              <span id="shake-badge" class="tool-count">3</span>
+            </span>
+            <span class="tool-label">摇一摇</span>
+          </button>
+          <button id="btn-reroll" class="tool-btn" type="button">
+            <span class="tool-top">
+              <span class="tool-icon">✨</span>
+              <span id="reroll-badge" class="tool-count">3</span>
+            </span>
+            <span class="tool-label">换挂件</span>
+          </button>
+          <button id="btn-share-now" class="tool-btn accent" type="button">
+            <span class="tool-top">
+              <span class="tool-icon">🎁</span>
+            </span>
+            <span class="tool-label">晒海报</span>
+          </button>
+          <button id="btn-copy-wish" class="tool-btn" type="button">
+            <span class="tool-top">
+              <span class="tool-icon">💌</span>
+            </span>
+            <span class="tool-label">送祝福</span>
+          </button>
+        </footer>
+      </main>
+
+      <!-- 合成进化图鉴弹窗 -->
+      <div id="guide-modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-card guide-card">
+          <div class="modal-head">
+            <h2>圣诞合成图鉴</h2>
+            <button class="close-btn" data-close="guide-modal" type="button" aria-label="关闭">✕</button>
+          </div>
+          <p class="modal-desc">共 11 阶挂件，从金色小铃铛合到璀璨大圣诞树！</p>
+          <div id="guide-grid" class="guide-grid"></div>
+        </div>
+      </div>
+
+      <!-- 结算 / 战绩海报弹窗 -->
+      <div id="result-modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-card result-card">
+          <div class="modal-head">
+            <h2 id="result-heading">🎄 圣诞战绩海报</h2>
+            <button class="close-btn" data-close="result-modal" type="button" aria-label="关闭">✕</button>
+          </div>
+          <div class="poster-stage">
+            <img id="poster-img" class="poster-img" alt="合成大圣诞树战绩海报" />
+            <div id="poster-loading" class="poster-loading">正在绘制圣诞海报…</div>
+          </div>
+          <p class="poster-tip">👆 微信里<strong>长按上方图片</strong>即可保存或转发给好友，扫码即玩</p>
+          <div class="result-actions">
+            <button id="btn-play-again" class="primary-btn" type="button">再来一局</button>
+            <button id="btn-download-poster" class="secondary-btn" type="button">下载海报</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 定制祝福链接弹窗 -->
+      <div id="wish-modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-card wish-card">
+          <div class="modal-head">
+            <h2>💌 生成专属圣诞祝福链接</h2>
+            <button class="close-btn" data-close="wish-modal" type="button" aria-label="关闭">✕</button>
+          </div>
+          <p class="modal-desc">好友点开你的链接时，顶部会弹出你写的专属圣诞祝福！</p>
+          <label class="field">
+            <span>你的昵称</span>
+            <input id="wish-from" type="text" maxlength="12" placeholder="例如：圣诞老人小张" />
+          </label>
+          <label class="field">
+            <span>一句圣诞祝福</span>
+            <input id="wish-text" type="text" maxlength="28" placeholder="圣诞快乐！看看你能合出多大的树🎄" />
+          </label>
+          <div class="wish-actions">
+            <button id="btn-generate-wish" class="primary-btn" type="button">复制专属链接</button>
+          </div>
+          <p id="wish-feedback" class="wish-feedback"></p>
+        </div>
+      </div>
+
+      <!-- 轻提示 Toast -->
+      <div id="toast" class="toast hidden"></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

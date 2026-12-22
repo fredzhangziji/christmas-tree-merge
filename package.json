@@ -1,0 +1,22 @@
+{
+  "name": "christmas-tree-merge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "《合成大圣诞树》—— 适配微信与移动端的圣诞风格 H5 物理合成小游戏",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host"
+  },
+  "dependencies": {
+    "matter-js": "^0.20.0",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/matter-js": "^0.19.7",
+    "@types/qrcode": "^1.5.5",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0"
+  }
+}
