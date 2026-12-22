@@ -4,6 +4,7 @@ import { drawTierSprite, drawWildGiftSprite, getAssetUrl, preloadGameAssets } fr
 import { startBackgroundSnow } from './graphics/effects';
 import { ChristmasSoundEngine, TrackMeta } from './audio/soundEngine';
 import { ChristmasMergeGame, GameSnapshot, WILD_TIER } from './game/engine';
+import { TiltGravityController } from './game/tiltController';
 import { generateChristmasPoster } from './share/poster';
 
 function mustGetEl<T extends HTMLElement>(id: string): T {
@@ -26,6 +27,8 @@ const feverTime = mustGetEl<HTMLSpanElement>('fever-time');
 const musicNote = mustGetEl<HTMLSpanElement>('music-note');
 const musicTitle = mustGetEl<HTMLSpanElement>('music-title');
 const btnNextSong = mustGetEl<HTMLButtonElement>('btn-next-song');
+const btnTilt = mustGetEl<HTMLButtonElement>('btn-tilt');
+const tiltLabel = mustGetEl<HTMLSpanElement>('tilt-label');
 const wildPill = mustGetEl<HTMLDivElement>('wild-pill');
 const wildText = mustGetEl<HTMLSpanElement>('wild-text');
 const grandToast = mustGetEl<HTMLDivElement>('grand-toast');
@@ -302,6 +305,16 @@ const game = new ChristmasMergeGame(gameCanvas, {
   },
 });
 
+// Tilt gravity controller (mobile gyroscope + desktop arrow-key preview)
+const tilt = new TiltGravityController(
+  (tiltX, active) => {
+    game.setTiltGravity(tiltX, active);
+  },
+  () => {
+    showToast('🧭 手机端可左右倾斜体验（电脑端按 ← / → 键模拟倾斜）');
+  }
+);
+
 // Render initial UI elements & refresh canvases as soon as 3D assets finish preloading
 renderStartPreviewChain();
 initCustomGreetingFromUrl();
@@ -340,6 +353,23 @@ btnNextSong.addEventListener('click', () => {
   btnSound.classList.remove('muted');
   updateTrackDisplay(track, false);
   showToast(`♪ 渐入切换：《${track.title}》`);
+});
+
+btnTilt.addEventListener('click', async () => {
+  const res = await tilt.toggle();
+  if (res === 'enabled') {
+    btnTilt.classList.add('active');
+    tiltLabel.textContent = '重力开';
+    showToast('🧭 重力倾斜已开启！左右歪斜手机挂件会跟着滚');
+  } else if (res === 'disabled') {
+    btnTilt.classList.remove('active');
+    tiltLabel.textContent = '重力';
+    showToast('🧭 已关闭重力倾斜，恢复垂直下落');
+  } else {
+    btnTilt.classList.remove('active');
+    tiltLabel.textContent = '重力';
+    showToast('未能获取手机方向权限，请在系统或微信设置中允许动作与方向访问');
+  }
 });
 
 btnGuide.addEventListener('click', () => {

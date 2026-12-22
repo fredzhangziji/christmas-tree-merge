@@ -37,6 +37,7 @@ interface BokehMote {
 }
 
 interface LandingPrediction {
+  x: number;
   y: number;
   hitBody: OrnamentBody | null;
   canMerge: boolean;
@@ -90,6 +91,8 @@ const DROP_COOLDOWN_MS = 340;
 const INITIAL_SHAKES = 3;
 const INITIAL_REROLLS = 3;
 const FEVER_DURATION_SEC = 8.0;
+const BASE_GRAVITY = 1.58;
+const MAX_TILT_RAD = (38 * Math.PI) / 180;
 const FLOOR_Y = BOARD_HEIGHT - 8;
 
 function getRadiusForTier(tier: number): number {
@@ -151,6 +154,9 @@ export class ChristmasMergeGame {
   private wildCharge = 0;
   private wildQueued = false;
   private feverRemaining = 0;
+  private tiltEnabled = false;
+  private targetTiltX = 0;
+  private currentTiltX = 0;
 
   private aimX = BOARD_WIDTH / 2;
   private previewPop = 1;
@@ -185,7 +191,7 @@ export class ChristmasMergeGame {
     this.unlockedMaxTier = this.loadNumber(STORAGE_UNLOCKED_KEY, 0);
 
     this.engine = Matter.Engine.create({
-      gravity: { x: 0, y: 1.58, scale: 0.001 },
+      gravity: { x: 0, y: BASE_GRAVITY, scale: 0.001 },
       positionIterations: 8,
       velocityIterations: 6,
     });
@@ -636,6 +642,21 @@ export class ChristmasMergeGame {
     return true;
   }
 
+  public setTiltGravity(tiltX: number, enabled: boolean): void {
+    this.tiltEnabled = enabled;
+    this.targetTiltX = enabled ? Math.max(-1, Math.min(1, tiltX)) : 0;
+  }
+
+  private applyTiltedGravity(): void {
+    this.currentTiltX += (this.targetTiltX - this.currentTiltX) * 0.14;
+    if (Math.abs(this.currentTiltX) < 0.002 && this.targetTiltX === 0) {
+      this.currentTiltX = 0;
+    }
+    const angle = this.currentTiltX * MAX_TILT_RAD;
+    this.engine.gravity.x = Math.sin(angle) * BASE_GRAVITY;
+    this.engine.gravity.y = Math.cos(angle) * BASE_GRAVITY;
+  }
+
   public useRerollOrnament(): boolean {
     if (!this.started || this.isGameOver || this.rerollsLeft <= 0 || !this.canDrop) {
       return false;
@@ -654,33 +675,56 @@ export class ChristmasMergeGame {
     return true;
   }
 
-  private predictLanding(x: number, tier: number): LandingPrediction {
+  private predictLanding(startX: number, tier: number): LandingPrediction {
     const r = getRadiusForTier(tier);
-    let bestY = FLOOR_Y - r;
+    const angle = this.currentTiltX * MAX_TILT_RAD;
+    const dirX = Math.sin(angle);
+    const dirY = Math.cos(angle);
+
+    // Distance along tilted gravity ray until touching floor or side walls
+    let bestT = (FLOOR_Y - r - DROP_Y) / Math.max(0.25, dirY);
+    if (dirX > 0.001) {
+      const wallT = (BOARD_WIDTH - r - 3 - startX) / dirX;
+      if (wallT > 0 && wallT < bestT) bestT = wallT;
+    } else if (dirX < -0.001) {
+      const wallT = (r + 3 - startX) / dirX;
+      if (wallT > 0 && wallT < bestT) bestT = wallT;
+    }
+
     let hitBody: OrnamentBody | null = null;
 
+    // Exact ray-circle sweep along tilted gravity direction
     for (const body of this.bodies) {
       const bt = body.ornamentTier;
       if (bt === undefined || body.merging) continue;
       if (body.position.y <= DROP_Y + 4) continue;
       const br = getRadiusForTier(bt);
-      const dx = x - body.position.x;
       const sumR = r + br;
-      if (Math.abs(dx) >= sumR - 0.5) continue;
 
-      const dy = Math.sqrt(sumR * sumR - dx * dx);
-      const contactY = body.position.y - dy;
-      if (contactY >= DROP_Y && contactY < bestY) {
-        bestY = contactY;
+      const ocX = startX - body.position.x;
+      const ocY = DROP_Y - body.position.y;
+      // Solve |oc + t*dir|^2 = sumR^2 (dir is unit vector)
+      const b = ocX * dirX + ocY * dirY;
+      const c = ocX * ocX + ocY * ocY - sumR * sumR;
+      const disc = b * b - c;
+      if (disc < 0) continue;
+
+      const t = -b - Math.sqrt(disc);
+      if (t >= 0 && t < bestT) {
+        bestT = t;
         hitBody = body;
       }
     }
+
+    const landX = Math.max(r + 3, Math.min(BOARD_WIDTH - r - 3, startX + dirX * bestT));
+    const landY = Math.max(DROP_Y, Math.min(FLOOR_Y - r, DROP_Y + dirY * bestT));
 
     const isWild = tier === WILD_TIER || hitBody?.ornamentTier === WILD_TIER;
     const canMerge = hitBody !== null && (isWild || hitBody.ornamentTier === tier);
 
     return {
-      y: bestY,
+      x: landX,
+      y: landY,
       hitBody,
       canMerge,
       isWildUpgrade: hitBody !== null && isWild,
@@ -961,6 +1005,7 @@ export class ChristmasMergeGame {
     if (!this.isGameOver) {
       this.physicsAccumulator += rawDt * 1000;
       while (this.physicsAccumulator >= FIXED_STEP_MS) {
+        this.applyTiltedGravity();
         this.applySameTierMagnet();
         Matter.Engine.update(this.engine, FIXED_STEP_MS);
         this.processPendingMerges(now);
@@ -1193,6 +1238,22 @@ export class ChristmasMergeGame {
     trim.addColorStop(1, 'rgba(255, 224, 146, 0.08)');
     ctx.fillStyle = trim;
     ctx.fillRect(0, BOARD_HEIGHT - 3, BOARD_WIDTH, 3);
+
+    // Sleek glowing spirit-level gravity indicator along bottom lip when tilt mode is active
+    if (this.tiltEnabled) {
+      const beadX = BOARD_WIDTH / 2 + this.currentTiltX * 110;
+      const beadGlow = ctx.createRadialGradient(beadX, BOARD_HEIGHT - 2, 1, beadX, BOARD_HEIGHT - 2, 24);
+      beadGlow.addColorStop(0, 'rgba(255, 236, 138, 0.95)');
+      beadGlow.addColorStop(0.45, 'rgba(110, 232, 180, 0.5)');
+      beadGlow.addColorStop(1, 'rgba(110, 232, 180, 0)');
+      ctx.fillStyle = beadGlow;
+      ctx.fillRect(beadX - 24, BOARD_HEIGHT - 8, 48, 8);
+
+      ctx.fillStyle = '#fff9d6';
+      ctx.beginPath();
+      ctx.arc(beadX, BOARD_HEIGHT - 2.2, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   private drawDropStar(ctx: CanvasRenderingContext2D, x: number, y: number): void {
@@ -1336,22 +1397,28 @@ export class ChristmasMergeGame {
       predicted = this.predictLanding(x, this.currentTier);
 
       ctx.save();
-      const lineEndY = Math.max(DROP_Y + r + 4, predicted.y - r - 2);
-      ctx.beginPath();
-      ctx.setLineDash([3, 6]);
-      ctx.moveTo(x, DROP_Y + r + 4);
-      ctx.lineTo(x, lineEndY);
-      ctx.strokeStyle = predicted.canMerge
-        ? 'rgba(255, 232, 122, 0.92)'
-        : 'rgba(255, 244, 204, 0.64)';
-      ctx.lineWidth = predicted.canMerge ? 2.4 : 1.8;
-      ctx.stroke();
-      ctx.setLineDash([]);
+      const dxRay = predicted.x - x;
+      const dyRay = predicted.y - DROP_Y;
+      const rayLen = Math.hypot(dxRay, dyRay);
+      if (rayLen > r * 2 + 4) {
+        const ux = dxRay / rayLen;
+        const uy = dyRay / rayLen;
+        ctx.beginPath();
+        ctx.setLineDash([3, 6]);
+        ctx.moveTo(x + ux * (r + 4), DROP_Y + uy * (r + 4));
+        ctx.lineTo(predicted.x - ux * (r + 2), predicted.y - uy * (r + 2));
+        ctx.strokeStyle = predicted.canMerge
+          ? 'rgba(255, 232, 122, 0.92)'
+          : 'rgba(255, 244, 204, 0.64)';
+        ctx.lineWidth = predicted.canMerge ? 2.4 : 1.8;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
 
       if (predicted.y > DROP_Y + 12) {
         const pulse = 0.72 + 0.28 * Math.sin(this.pulseClock * 7);
         ctx.beginPath();
-        ctx.arc(x, predicted.y, r - 1, 0, Math.PI * 2);
+        ctx.arc(predicted.x, predicted.y, r - 1, 0, Math.PI * 2);
         if (predicted.canMerge) {
           ctx.fillStyle = predicted.isWildUpgrade
             ? `rgba(255, 130, 152, ${0.22 * pulse})`
@@ -1370,9 +1437,9 @@ export class ChristmasMergeGame {
           ctx.lineWidth = 3;
           ctx.strokeStyle = 'rgba(10, 22, 36, 0.85)';
           const label = predicted.isWildUpgrade ? '🎁 撞中升1阶！' : '✨ 可合成';
-          ctx.strokeText(label, x, tagY);
+          ctx.strokeText(label, predicted.x, tagY);
           ctx.fillStyle = predicted.isWildUpgrade ? '#ffd3e0' : '#ffe878';
-          ctx.fillText(label, x, tagY);
+          ctx.fillText(label, predicted.x, tagY);
         } else {
           ctx.fillStyle = 'rgba(255, 246, 220, 0.1)';
           ctx.fill();

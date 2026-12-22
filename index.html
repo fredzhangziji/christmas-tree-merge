@@ -87,18 +87,24 @@
           </div>
         </header>
 
-        <!-- 纤细圣诞电台切歌条 + 万能礼盒充能进度 -->
+        <!-- 纤细圣诞电台切歌条 + 重力倾斜开关 + 万能礼盒充能 -->
         <div class="music-bar">
           <div class="music-left">
             <span class="music-note" id="music-note" aria-hidden="true">♪</span>
-            <span id="music-title" class="music-title">圣诞随机歌单 · 7 首轮播</span>
+            <span id="music-title" class="music-title">圣诞歌单 · 7 首轮播</span>
             <button id="btn-next-song" class="music-next-btn" type="button" title="渐入渐出切下一首随机圣诞曲">
               切歌 ⏭
             </button>
           </div>
-          <div id="wild-pill" class="wild-pill" title="每累计合成 12 次送一颗万能升级礼盒球">
-            <span class="wild-icon">🎁</span>
-            <span id="wild-text">0/12</span>
+          <div class="music-right">
+            <button id="btn-tilt" class="tilt-btn" type="button" title="开启手机重力倾斜感应">
+              <span aria-hidden="true">🧭</span>
+              <span id="tilt-label">重力</span>
+            </button>
+            <div id="wild-pill" class="wild-pill" title="每累计合成 12 次送一颗万能升级礼盒球">
+              <span class="wild-icon">🎁</span>
+              <span id="wild-text">0/12</span>
+            </div>
           </div>
         </div>
 
