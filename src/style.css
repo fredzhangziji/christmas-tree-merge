@@ -237,6 +237,121 @@ body {
   white-space: nowrap;
 }
 
+/* Slim boutique Christmas radio & wild-orb charge bar */
+.music-bar {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  border-radius: 999px;
+  background: rgba(14, 29, 49, 0.72);
+  border: 1px solid rgba(255, 224, 152, 0.34);
+  box-shadow:
+    0 3px 10px rgba(4, 10, 22, 0.32),
+    inset 0 1px 0 rgba(255, 248, 225, 0.22);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.music-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.music-note {
+  font-size: 13px;
+  color: var(--gold);
+  flex-shrink: 0;
+  animation: noteFloat 1.8s ease-in-out infinite;
+}
+
+.music-note.paused {
+  animation: none;
+  opacity: 0.45;
+}
+
+@keyframes noteFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+
+.music-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff5df;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.music-next-btn {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 224, 146, 0.48);
+  background: rgba(255, 224, 146, 0.14);
+  color: #ffe89e;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.1s ease, background 0.15s ease;
+}
+
+.music-next-btn:active {
+  transform: scale(0.93);
+  background: rgba(255, 224, 146, 0.28);
+}
+
+.wild-pill {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 224, 152, 0.28);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 800;
+  color: #f7e9cb;
+  white-space: nowrap;
+}
+
+.wild-pill.ready {
+  background: linear-gradient(180deg, rgba(242, 77, 94, 0.9), rgba(188, 32, 52, 0.92));
+  border-color: #ffe285;
+  color: #fff9e8;
+  box-shadow: 0 0 12px rgba(255, 214, 118, 0.45);
+  animation: pulseDot 0.9s infinite alternate;
+}
+
+.fever-pill {
+  position: absolute;
+  top: 104px;
+  right: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(24, 128, 86, 0.92), rgba(196, 134, 22, 0.92));
+  border: 1.5px solid #ffe88e;
+  color: #fffdf2;
+  font-size: 11px;
+  font-weight: 900;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgba(255, 216, 112, 0.42);
+  white-space: nowrap;
+  z-index: 4;
+}
+
 /* Custom greeting banner */
 .greeting-banner {
   flex-shrink: 0;

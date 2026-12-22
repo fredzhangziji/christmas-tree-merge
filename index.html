@@ -87,6 +87,21 @@
           </div>
         </header>
 
+        <!-- 纤细圣诞电台切歌条 + 万能礼盒充能进度 -->
+        <div class="music-bar">
+          <div class="music-left">
+            <span class="music-note" id="music-note" aria-hidden="true">♪</span>
+            <span id="music-title" class="music-title">圣诞随机歌单 · 7 首轮播</span>
+            <button id="btn-next-song" class="music-next-btn" type="button" title="渐入渐出切下一首随机圣诞曲">
+              切歌 ⏭
+            </button>
+          </div>
+          <div id="wild-pill" class="wild-pill" title="每累计合成 12 次送一颗万能升级礼盒球">
+            <span class="wild-icon">🎁</span>
+            <span id="wild-text">0/12</span>
+          </div>
+        </div>
+
         <!-- 来自好友的专属祝福横幅（URL带?from=时展示） -->
         <div id="greeting-banner" class="greeting-banner hidden"></div>
 
@@ -100,6 +115,12 @@
             <span class="corner-ornament tr" aria-hidden="true">✦</span>
             <span class="corner-ornament bl" aria-hidden="true">✦</span>
             <span class="corner-ornament br" aria-hidden="true">✦</span>
+
+            <!-- 极光双倍得分时刻徽章 -->
+            <div id="fever-pill" class="fever-pill hidden">
+              <span>✨ 极光双倍 ×2</span>
+              <span id="fever-time">8.0s</span>
+            </div>
 
             <!-- 顶部危险警戒倒计时提示 -->
             <div id="danger-pill" class="danger-pill hidden">
@@ -119,7 +140,7 @@
                 <img id="start-logo" class="start-logo" alt="圣诞礼盒徽章" />
                 <div class="badge">MERRY CHRISTMAS</div>
                 <h1 class="game-title">合成大圣诞树</h1>
-                <p class="game-sub">单指左右滑瞄准落点，松手立刻合成<br />对准同款时会亮起<strong>金色合成提示</strong></p>
+                <p class="game-sub">单指滑瞄准落点，松手立刻合成<br />12 合送<strong>🎁 万能礼盒</strong> · 3 连击<strong>双倍分</strong></p>
                 <div id="start-preview-row" class="preview-chain"></div>
                 <button id="btn-start" class="primary-btn" type="button">
                   开启圣诞合成 🎄

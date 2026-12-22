@@ -1,9 +1,9 @@
 import './style.css';
 import { BOARD_HEIGHT, BOARD_WIDTH, DANGER_HOLD_SECONDS, TIERS } from './config/tiers';
-import { drawTierSprite, getAssetUrl, preloadGameAssets } from './graphics/sprites';
+import { drawTierSprite, drawWildGiftSprite, getAssetUrl, preloadGameAssets } from './graphics/sprites';
 import { startBackgroundSnow } from './graphics/effects';
-import { ChristmasSoundEngine } from './audio/soundEngine';
-import { ChristmasMergeGame, GameSnapshot } from './game/engine';
+import { ChristmasSoundEngine, TrackMeta } from './audio/soundEngine';
+import { ChristmasMergeGame, GameSnapshot, WILD_TIER } from './game/engine';
 import { generateChristmasPoster } from './share/poster';
 
 function mustGetEl<T extends HTMLElement>(id: string): T {
@@ -21,6 +21,13 @@ const scoreValue = mustGetEl<HTMLSpanElement>('score-value');
 const bestValue = mustGetEl<HTMLSpanElement>('best-value');
 const dangerPill = mustGetEl<HTMLDivElement>('danger-pill');
 const dangerText = mustGetEl<HTMLSpanElement>('danger-text');
+const feverPill = mustGetEl<HTMLDivElement>('fever-pill');
+const feverTime = mustGetEl<HTMLSpanElement>('fever-time');
+const musicNote = mustGetEl<HTMLSpanElement>('music-note');
+const musicTitle = mustGetEl<HTMLSpanElement>('music-title');
+const btnNextSong = mustGetEl<HTMLButtonElement>('btn-next-song');
+const wildPill = mustGetEl<HTMLDivElement>('wild-pill');
+const wildText = mustGetEl<HTMLSpanElement>('wild-text');
 const grandToast = mustGetEl<HTMLDivElement>('grand-toast');
 const startOverlay = mustGetEl<HTMLDivElement>('start-overlay');
 const startLogo = mustGetEl<HTMLImageElement>('start-logo');
@@ -86,8 +93,20 @@ if (typeof ResizeObserver !== 'undefined') {
 }
 window.addEventListener('resize', fitStageFrame);
 
-// Audio engine
-const sound = new ChristmasSoundEngine();
+function updateTrackDisplay(track: TrackMeta, muted = false): void {
+  if (muted) {
+    musicNote.classList.add('paused');
+    musicTitle.textContent = `已静音 · 《${track.title}》`;
+  } else {
+    musicNote.classList.remove('paused');
+    musicTitle.textContent = `《${track.title}》`;
+  }
+}
+
+// Audio engine (7-track randomized crossfade holiday playlist)
+const sound = new ChristmasSoundEngine((track) => {
+  updateTrackDisplay(track, sound.isMuted());
+});
 let toastTimer: number | null = null;
 let grandToastTimer: number | null = null;
 let currentPosterDataUrl = '';
@@ -105,7 +124,11 @@ function renderNextPreview(tier: number): void {
   const ctx = nextCanvas.getContext('2d');
   if (!ctx) return;
   ctx.clearRect(0, 0, nextCanvas.width, nextCanvas.height);
-  drawTierSprite(ctx, tier, nextCanvas.width / 2, nextCanvas.height / 2, 0, 1, 1, 34, true);
+  if (tier === WILD_TIER) {
+    drawWildGiftSprite(ctx, nextCanvas.width / 2, nextCanvas.height / 2, 34, 0, 1, 1, true);
+  } else {
+    drawTierSprite(ctx, tier, nextCanvas.width / 2, nextCanvas.height / 2, 0, 1, 1, 34, true);
+  }
 }
 
 function renderStartPreviewChain(): void {
@@ -207,6 +230,21 @@ function syncHud(snapshot: GameSnapshot): void {
   rerollBadge.textContent = String(snapshot.rerollsLeft);
   btnReroll.disabled = !snapshot.started || snapshot.isGameOver || snapshot.rerollsLeft <= 0;
 
+  if (snapshot.nextTier === WILD_TIER) {
+    wildPill.classList.add('ready');
+    wildText.textContent = '万能球就绪';
+  } else {
+    wildPill.classList.remove('ready');
+    wildText.textContent = `${snapshot.wildCharge}/${snapshot.wildGoal}`;
+  }
+
+  if (snapshot.feverRemaining > 0 && !snapshot.isGameOver && snapshot.dangerRatio <= 0.04) {
+    feverTime.textContent = `${snapshot.feverRemaining.toFixed(1)}s`;
+    feverPill.classList.remove('hidden');
+  } else {
+    feverPill.classList.add('hidden');
+  }
+
   if (snapshot.dangerRatio > 0.04 && !snapshot.isGameOver) {
     const leftSec = Math.max(0.1, (1 - snapshot.dangerRatio) * DANGER_HOLD_SECONDS);
     dangerText.textContent = `即将溢出 ${leftSec.toFixed(1)}s`;
@@ -229,6 +267,18 @@ const game = new ChristmasMergeGame(gameCanvas, {
   },
   onMerge: (newTier, combo) => {
     sound.playMerge(newTier, combo);
+  },
+  onWildReady: () => {
+    sound.playWildUpgrade();
+    showToast('🎁 下一颗是万能升级礼盒，撞谁谁升 1 阶！');
+  },
+  onWildUpgrade: (newTier) => {
+    sound.playWildUpgrade();
+    showToast(`🎁 万能礼盒生效！直接进化为「${TIERS[newTier].name}」`);
+  },
+  onFeverStart: () => {
+    sound.playFeverStart();
+    showToast('✨ 3 连击触发「极光双倍时刻 ×2」8 秒！');
   },
   onGrandTree: () => {
     sound.playGrandTreeFanfare();
@@ -278,7 +328,18 @@ btnSound.addEventListener('click', () => {
   soundIconOff.classList.toggle('hidden', !muted);
   soundLabel.textContent = muted ? '静音' : '音效';
   btnSound.classList.toggle('muted', muted);
-  showToast(muted ? '已静音' : '已开启圣诞八音盒音效');
+  updateTrackDisplay(sound.getCurrentTrack(), muted);
+  showToast(muted ? '已静音' : `♪ 已开启：《${sound.getCurrentTrack().title}》`);
+});
+
+btnNextSong.addEventListener('click', () => {
+  const track = sound.nextRandomTrack();
+  soundIconOn.classList.remove('hidden');
+  soundIconOff.classList.add('hidden');
+  soundLabel.textContent = '音效';
+  btnSound.classList.remove('muted');
+  updateTrackDisplay(track, false);
+  showToast(`♪ 渐入切换：《${track.title}》`);
 });
 
 btnGuide.addEventListener('click', () => {
@@ -306,7 +367,7 @@ btnReroll.addEventListener('click', () => {
   sound.unlock();
   const used = game.useRerollOrnament();
   if (!used) {
-    showToast('本局换挂件次数已用完');
+    showToast('当前已是万能礼盒，或换挂件次数已用完');
   }
 });
 
