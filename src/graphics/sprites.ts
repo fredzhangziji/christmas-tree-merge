@@ -4,10 +4,13 @@ import { TIERS } from '../config/tiers';
 // Physics sphere radius / sprite image width = 0.385
 export const SPRITE_RADIUS_RATIO = 0.385;
 
+const CRITICAL_MAX_TIER = 4;
+
 const tierImages = new Map<number, HTMLImageElement>();
 let logoImage: HTMLImageElement | null = null;
 let bgImage: HTMLImageElement | null = null;
-let preloadPromise: Promise<void> | null = null;
+let criticalPreloadPromise: Promise<void> | null = null;
+let allPreloadPromise: Promise<void> | null = null;
 
 export function getAssetUrl(relativePath: string): string {
   const base = import.meta.env.BASE_URL || './';
@@ -29,41 +32,64 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-export function preloadGameAssets(): Promise<void> {
-  if (preloadPromise) return preloadPromise;
+function ensurePreloadStarted(): void {
+  if (criticalPreloadPromise && allPreloadPromise) return;
 
-  const tasks: Array<Promise<void>> = [];
-
-  for (const cfg of TIERS) {
-    tasks.push(
-      loadImage(getAssetUrl(`assets/sprites/tier-${cfg.tier}.png`))
-        .then((img) => {
-          tierImages.set(cfg.tier, img);
-        })
-        .catch(() => {
-          // Graceful fallback handled in drawTierSprite
-        })
-    );
-  }
-
-  tasks.push(
-    loadImage(getAssetUrl('assets/sprites/gift-logo.png'))
-      .then((img) => {
-        logoImage = img;
-      })
-      .catch(() => {})
-  );
-
-  tasks.push(
+  const criticalTasks: Array<Promise<void>> = [
     loadImage(getAssetUrl('assets/bg-christmas.jpg'))
       .then((img) => {
         bgImage = img;
       })
-      .catch(() => {})
-  );
+      .catch(() => {}),
+    loadImage(getAssetUrl('assets/sprites/gift-logo.png'))
+      .then((img) => {
+        logoImage = img;
+      })
+      .catch(() => {}),
+  ];
 
-  preloadPromise = Promise.all(tasks).then(() => undefined);
-  return preloadPromise;
+  const deferredTasks: Array<Promise<void>> = [];
+
+  for (const cfg of TIERS) {
+    if (cfg.tier <= CRITICAL_MAX_TIER) {
+      criticalTasks.push(
+        loadImage(getAssetUrl(`assets/sprites/tier-${cfg.tier}.png`))
+          .then((img) => {
+            tierImages.set(cfg.tier, img);
+          })
+          .catch(() => {
+            // Graceful fallback handled in drawTierSprite
+          })
+      );
+    }
+  }
+
+  for (const cfg of TIERS) {
+    if (cfg.tier > CRITICAL_MAX_TIER) {
+      deferredTasks.push(
+        loadImage(getAssetUrl(`assets/sprites/tier-${cfg.tier}.png`))
+          .then((img) => {
+            tierImages.set(cfg.tier, img);
+          })
+          .catch(() => {
+            // Graceful fallback handled in drawTierSprite
+          })
+      );
+    }
+  }
+
+  criticalPreloadPromise = Promise.all(criticalTasks).then(() => undefined);
+  allPreloadPromise = Promise.all([...criticalTasks, ...deferredTasks]).then(() => undefined);
+}
+
+export function preloadGameAssets(): Promise<void> {
+  ensurePreloadStarted();
+  return criticalPreloadPromise!;
+}
+
+export function preloadAllGameAssets(): Promise<void> {
+  ensurePreloadStarted();
+  return allPreloadPromise!;
 }
 
 export function getBgImage(): HTMLImageElement | null {

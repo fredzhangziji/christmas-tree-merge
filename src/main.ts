@@ -1,6 +1,11 @@
 import './style.css';
 import { BOARD_HEIGHT, BOARD_WIDTH, DANGER_HOLD_SECONDS, TIERS } from './config/tiers';
-import { drawTierSprite, getAssetUrl, preloadGameAssets } from './graphics/sprites';
+import {
+  drawTierSprite,
+  getAssetUrl,
+  preloadAllGameAssets,
+  preloadGameAssets,
+} from './graphics/sprites';
 import { startBackgroundSnow } from './graphics/effects';
 import { ChristmasSoundEngine, TrackMeta } from './audio/soundEngine';
 import { BlindBoxUnlockPayload, ChristmasMergeGame, GameSnapshot } from './game/engine';
@@ -37,7 +42,6 @@ const blindboxBadge = mustGetEl<HTMLDivElement>('blindbox-badge');
 const blindboxImg = mustGetEl<HTMLImageElement>('blindbox-img');
 const blindboxName = mustGetEl<HTMLDivElement>('blindbox-name');
 const blindboxProgress = mustGetEl<HTMLDivElement>('blindbox-progress');
-const grandToast = mustGetEl<HTMLDivElement>('grand-toast');
 const startOverlay = mustGetEl<HTMLDivElement>('start-overlay');
 const startLogo = mustGetEl<HTMLImageElement>('start-logo');
 const startPreviewRow = mustGetEl<HTMLDivElement>('start-preview-row');
@@ -50,6 +54,7 @@ const soundIconOff = mustGetEl<HTMLElement>('sound-icon-off');
 const soundLabel = mustGetEl<HTMLSpanElement>('sound-label');
 const btnGuide = mustGetEl<HTMLButtonElement>('btn-guide');
 const btnRestart = mustGetEl<HTMLButtonElement>('btn-restart');
+const restartLabel = mustGetEl<HTMLSpanElement>('restart-label');
 const btnShake = mustGetEl<HTMLButtonElement>('btn-shake');
 const shakeBadge = mustGetEl<HTMLSpanElement>('shake-badge');
 const btnReroll = mustGetEl<HTMLButtonElement>('btn-reroll');
@@ -117,18 +122,30 @@ const sound = new ChristmasSoundEngine((track) => {
   updateTrackDisplay(track, sound.isMuted());
 });
 let toastTimer: number | null = null;
-let grandToastTimer: number | null = null;
 let blindboxTimer: number | null = null;
+let restartConfirming = false;
+let restartConfirmTimer: number | null = null;
 let currentPosterDataUrl = '';
+
+function clearRestartConfirm(): void {
+  if (!restartConfirming && restartConfirmTimer === null) return;
+  restartConfirming = false;
+  if (restartConfirmTimer !== null) {
+    clearTimeout(restartConfirmTimer);
+    restartConfirmTimer = null;
+  }
+  restartLabel.textContent = '重玩';
+  btnRestart.classList.remove('confirming');
+}
 
 function showBlindBoxReveal(payload: BlindBoxUnlockPayload): void {
   const cfg = TIERS[payload.tier];
-  blindboxBadge.textContent =
-    payload.tier === TIERS.length - 1
-      ? '🎄 终极圣诞奇迹！'
-      : payload.isFirstTimeEver
-        ? '🏆 首次点亮图鉴！'
-        : '✨ 解锁高阶盲盒';
+  const isGrandTree = payload.tier === TIERS.length - 1;
+  blindboxBadge.textContent = isGrandTree
+    ? '🎄 终极圣诞奇迹！'
+    : payload.isFirstTimeEver
+      ? '🏆 首次点亮图鉴！'
+      : '✨ 解锁高阶盲盒';
   blindboxImg.src = getAssetUrl(`assets/sprites/tier-${payload.tier}.png`);
   blindboxName.textContent = cfg.name;
   blindboxProgress.textContent = `图鉴收集 ${payload.unlockedCount} / ${payload.totalTiers}`;
@@ -140,8 +157,9 @@ function showBlindBoxReveal(payload: BlindBoxUnlockPayload): void {
 
   if (blindboxTimer !== null) clearTimeout(blindboxTimer);
   blindboxTimer = window.setTimeout(() => {
+    blindboxTimer = null;
     blindboxCard.classList.add('hidden');
-  }, 2600);
+  }, isGrandTree ? 3400 : 2600);
 }
 
 function showToast(message: string): void {
@@ -183,7 +201,7 @@ function renderGuideModal(unlockedMaxTier: number): void {
   for (const cfg of TIERS) {
     const card = document.createElement('div');
     const unlocked = cfg.tier <= unlockedMaxTier;
-    card.className = `guide-item${unlocked ? ' unlocked' : ''}`;
+    card.className = `guide-item${unlocked ? ' unlocked' : ' locked'}`;
 
     const c = document.createElement('canvas');
     c.width = 144;
@@ -199,7 +217,9 @@ function renderGuideModal(unlockedMaxTier: number): void {
 
     const meta = document.createElement('div');
     meta.className = 'guide-meta';
-    meta.textContent = `Lv.${cfg.tier + 1} · +${cfg.score}分`;
+    meta.textContent = unlocked
+      ? `Lv.${cfg.tier + 1} · +${cfg.score}分`
+      : `Lv.${cfg.tier + 1} · 待解锁`;
 
     card.append(c, name, meta);
     guideGrid.appendChild(card);
@@ -223,6 +243,8 @@ function initCustomGreetingFromUrl(): void {
 
 function getCleanShareUrl(): string {
   const url = new URL(window.location.href);
+  url.searchParams.delete('from');
+  url.searchParams.delete('wish');
   url.hash = '';
   return url.toString();
 }
@@ -292,6 +314,7 @@ const game = new ChristmasMergeGame(gameCanvas, {
     syncHud(snapshot);
   },
   onDrop: () => {
+    clearRestartConfirm();
     sound.playDrop();
   },
   onCollide: (speed, tierA, tierB) => {
@@ -326,11 +349,6 @@ const game = new ChristmasMergeGame(gameCanvas, {
   },
   onGrandTree: () => {
     sound.playGrandTreeFanfare();
-    grandToast.classList.remove('hidden');
-    if (grandToastTimer !== null) clearTimeout(grandToastTimer);
-    grandToastTimer = window.setTimeout(() => {
-      grandToast.classList.add('hidden');
-    }, 3600);
   },
   onShake: () => {
     sound.playShake();
@@ -341,6 +359,7 @@ const game = new ChristmasMergeGame(gameCanvas, {
     showToast(`✨ 已换成：${TIERS[newTier].name}`);
   },
   onGameOver: (snapshot) => {
+    clearRestartConfirm();
     sound.playGameOver();
     void openPosterModal(snapshot, true);
   },
@@ -365,6 +384,40 @@ const tilt = new TiltGravityController(
   }
 );
 
+// Pause physics & audio cleanly when WeChat/tab moves to background
+function handleBackgroundPause(): void {
+  clearRestartConfirm();
+  game.setPaused(true);
+  sound.pauseForBackground();
+}
+
+function handleForegroundResume(): void {
+  game.setPaused(false);
+  sound.resumeFromBackground();
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    handleBackgroundPause();
+  } else {
+    handleForegroundResume();
+  }
+});
+
+window.addEventListener('pagehide', () => {
+  handleBackgroundPause();
+});
+
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted && !document.hidden) {
+    handleForegroundResume();
+  }
+});
+
+gameCanvas.addEventListener('pointerdown', () => {
+  clearRestartConfirm();
+});
+
 // Render initial UI elements & refresh canvases as soon as 3D assets finish preloading
 renderStartPreviewChain();
 initCustomGreetingFromUrl();
@@ -376,9 +429,15 @@ void preloadGameAssets().then(() => {
     renderGuideModal(game.getUnlockedMaxTier());
   }
 });
+void preloadAllGameAssets().then(() => {
+  if (!guideModal.classList.contains('hidden')) {
+    renderGuideModal(game.getUnlockedMaxTier());
+  }
+});
 
 // Wire UI Controls
 btnStart.addEventListener('click', () => {
+  clearRestartConfirm();
   sound.unlock();
   startOverlay.classList.add('hidden');
   game.start();
@@ -423,12 +482,27 @@ btnTilt.addEventListener('click', async () => {
 });
 
 btnGuide.addEventListener('click', () => {
+  clearRestartConfirm();
   renderGuideModal(game.getUnlockedMaxTier());
   guideModal.classList.remove('hidden');
 });
 
 btnRestart.addEventListener('click', () => {
   sound.unlock();
+  const snapshot = game.getSnapshot();
+  if (snapshot.started && !snapshot.isGameOver && snapshot.score > 0 && !restartConfirming) {
+    restartConfirming = true;
+    restartLabel.textContent = '确认?';
+    btnRestart.classList.add('confirming');
+    showToast('再点一次「确认?」重新开始');
+    if (restartConfirmTimer !== null) clearTimeout(restartConfirmTimer);
+    restartConfirmTimer = window.setTimeout(() => {
+      clearRestartConfirm();
+    }, 3000);
+    return;
+  }
+
+  clearRestartConfirm();
   startOverlay.classList.add('hidden');
   resultModal.classList.add('hidden');
   game.restart();
@@ -458,6 +532,10 @@ btnMagnet.addEventListener('click', () => {
 });
 
 blindboxCard.addEventListener('click', () => {
+  if (blindboxTimer !== null) {
+    clearTimeout(blindboxTimer);
+    blindboxTimer = null;
+  }
   blindboxCard.classList.add('hidden');
 });
 
@@ -474,6 +552,7 @@ btnShareNow.addEventListener('click', () => {
 });
 
 btnPlayAgain.addEventListener('click', () => {
+  clearRestartConfirm();
   sound.unlock();
   resultModal.classList.add('hidden');
   startOverlay.classList.add('hidden');
@@ -522,6 +601,7 @@ btnGenerateWish.addEventListener('click', async () => {
 // Close buttons & backdrop dismiss for modals
 document.querySelectorAll<HTMLButtonElement>('[data-close]').forEach((btn) => {
   btn.addEventListener('click', () => {
+    clearRestartConfirm();
     const targetId = btn.dataset.close;
     if (targetId) {
       document.getElementById(targetId)?.classList.add('hidden');
@@ -532,6 +612,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-close]').forEach((btn) => {
 [guideModal, resultModal, wishModal].forEach((modal) => {
   modal.addEventListener('click', (e) => {
     if (e.target === modal) {
+      clearRestartConfirm();
       modal.classList.add('hidden');
     }
   });

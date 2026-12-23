@@ -217,7 +217,9 @@ export class ChristmasMergeGame {
   private aimX = BOARD_WIDTH / 2;
   private previewPop = 1;
   private isPointerAiming = false;
+  private isDropCancelled = false;
   private activePointerId: number | null = null;
+  private cleanupInputListeners: (() => void) | null = null;
   private canDrop = true;
   private dropReadyAt = 0;
   private shakesLeft = INITIAL_SHAKES;
@@ -236,6 +238,8 @@ export class ChristmasMergeGame {
 
   private started = false;
   private isGameOver = false;
+  private paused = false;
+  private pausedAt = 0;
   private rafId = 0;
   private lastFrameTime = 0;
   private physicsAccumulator = 0;
@@ -449,7 +453,7 @@ export class ChristmasMergeGame {
     if (this.getMagnetizableTiers().size === 0) return 'no-pairs';
 
     this.magnetSelecting = true;
-    this.isPointerAiming = false;
+    this.clearPointerDrag();
     this.emitSnapshot();
     return 'entered';
   }
@@ -689,6 +693,25 @@ export class ChristmasMergeGame {
     };
   }
 
+  private isPointerOutsideCancelZone(clientY: number): boolean {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    return clientY < rect.top - 12 || clientY > rect.bottom + 14;
+  }
+
+  private clearPointerDrag(): void {
+    if (this.activePointerId !== null) {
+      try {
+        this.canvas.releasePointerCapture(this.activePointerId);
+      } catch {
+        // Ignore if capture is not active or unsupported
+      }
+    }
+    this.isPointerAiming = false;
+    this.isDropCancelled = false;
+    this.activePointerId = null;
+  }
+
   private clampAimX(x: number, tier: number): number {
     const margin = TIERS[tier].radius + 6;
     return Math.max(margin, Math.min(BOARD_WIDTH - margin, x));
@@ -696,7 +719,7 @@ export class ChristmasMergeGame {
 
   private setupInputListeners(): void {
     const onPointerDown = (e: PointerEvent) => {
-      if (!this.started || this.isGameOver) return;
+      if (!this.started || this.isGameOver || this.paused) return;
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       e.preventDefault();
 
@@ -715,6 +738,7 @@ export class ChristmasMergeGame {
 
       this.activePointerId = e.pointerId;
       this.isPointerAiming = true;
+      this.isDropCancelled = false;
       this.aimX = this.clampAimX(pt.x, this.currentTier);
       try {
         this.canvas.setPointerCapture(e.pointerId);
@@ -724,31 +748,38 @@ export class ChristmasMergeGame {
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (!this.started || this.isGameOver || this.magnetSelecting) return;
+      if (!this.started || this.isGameOver || this.paused || this.magnetSelecting) return;
       const pt = this.clientToBoard(e.clientX, e.clientY);
       if (this.isPointerAiming && (this.activePointerId === null || e.pointerId === this.activePointerId)) {
         e.preventDefault();
+        this.isDropCancelled = this.isPointerOutsideCancelZone(e.clientY);
         this.aimX = this.clampAimX(pt.x, this.currentTier);
-      } else if (e.pointerType === 'mouse') {
+      } else if (e.pointerType === 'mouse' && e.target === this.canvas) {
         this.aimX = this.clampAimX(pt.x, this.currentTier);
       }
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (!this.started || this.isGameOver || this.magnetSelecting) return;
+      if (!this.started || this.isGameOver || this.paused || this.magnetSelecting) return;
       if (!this.isPointerAiming) return;
       if (this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
       e.preventDefault();
+
+      const cancelled = this.isDropCancelled || this.isPointerOutsideCancelZone(e.clientY);
+      this.clearPointerDrag();
+
+      if (cancelled) {
+        return;
+      }
+
       const pt = this.clientToBoard(e.clientX, e.clientY);
       this.aimX = this.clampAimX(pt.x, this.currentTier);
-      this.isPointerAiming = false;
-      this.activePointerId = null;
       this.tryDropCurrent();
     };
 
-    const onPointerCancel = () => {
-      this.isPointerAiming = false;
-      this.activePointerId = null;
+    const onPointerCancel = (e: PointerEvent) => {
+      if (this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
+      this.clearPointerDrag();
     };
 
     const preventTouchScroll = (e: TouchEvent) => {
@@ -758,10 +789,47 @@ export class ChristmasMergeGame {
     };
 
     this.canvas.addEventListener('pointerdown', onPointerDown, { passive: false });
-    this.canvas.addEventListener('pointermove', onPointerMove, { passive: false });
-    this.canvas.addEventListener('pointerup', onPointerUp, { passive: false });
-    this.canvas.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('pointermove', onPointerMove, { passive: false });
+    window.addEventListener('pointerup', onPointerUp, { passive: false });
+    window.addEventListener('pointercancel', onPointerCancel);
     this.canvas.addEventListener('touchmove', preventTouchScroll, { passive: false });
+
+    this.cleanupInputListeners = () => {
+      this.canvas.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      this.canvas.removeEventListener('touchmove', preventTouchScroll);
+    };
+  }
+
+  public setPaused(paused: boolean): void {
+    if (paused) {
+      const wasAiming = this.isPointerAiming || this.isDropCancelled;
+      if (!this.paused) {
+        this.pausedAt = performance.now();
+      }
+      this.paused = true;
+      this.clearPointerDrag();
+      if (wasAiming) {
+        this.render();
+      }
+      return;
+    }
+
+    const now = performance.now();
+    if (this.paused && this.pausedAt > 0) {
+      const pauseDelta = Math.max(0, now - this.pausedAt);
+      for (const body of this.bodies) {
+        if (body.spawnedAt !== undefined) {
+          body.spawnedAt += pauseDelta;
+        }
+      }
+    }
+    this.paused = false;
+    this.pausedAt = 0;
+    this.lastFrameTime = now;
+    this.physicsAccumulator = 0;
   }
 
   public start(): void {
@@ -818,6 +886,7 @@ export class ChristmasMergeGame {
     this.nextTier = this.pickSmartSpawnTier();
     this.aimX = BOARD_WIDTH / 2;
     this.previewPop = 1;
+    this.clearPointerDrag();
     this.canDrop = true;
     this.dropReadyAt = 0;
 
@@ -1315,6 +1384,7 @@ export class ChristmasMergeGame {
         this.nervousBodies.clear();
         this.magnetSelecting = false;
         this.activeMagnet = null;
+        this.clearPointerDrag();
         this.emitSnapshot();
         this.callbacks.onGameOver(this.getSnapshot());
         return;
@@ -1424,6 +1494,13 @@ export class ChristmasMergeGame {
   }
 
   private loop = (now: number): void => {
+    if (this.paused) {
+      this.lastFrameTime = now;
+      this.physicsAccumulator = 0;
+      this.rafId = requestAnimationFrame(this.loop);
+      return;
+    }
+
     const rawDt = Math.min(0.05, Math.max(0, (now - this.lastFrameTime) / 1000));
     this.lastFrameTime = now;
     this.pulseClock += rawDt;
@@ -2049,6 +2126,59 @@ export class ChristmasMergeGame {
     ctx.restore();
   }
 
+  private drawRoundedPillPath(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number
+  ): void {
+    const radius = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.lineTo(x + w - radius, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+    ctx.lineTo(x + w, y + h - radius);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+    ctx.lineTo(x + radius, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+    ctx.lineTo(x, y + radius);
+    ctx.quadraticCurveTo(x, y, x + radius, y);
+    ctx.closePath();
+  }
+
+  private drawCancelDropPill(ctx: CanvasRenderingContext2D, anchorX: number, centerY: number): void {
+    const label = '松手取消掉落';
+    ctx.save();
+    ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    const textW = ctx.measureText(label).width;
+    const pillW = Math.ceil(textW + 22);
+    const pillH = 22;
+    const pillX = Math.max(10, Math.min(BOARD_WIDTH - pillW - 10, anchorX - pillW / 2));
+    const pillY = Math.max(12, Math.min(BOARD_HEIGHT - pillH - 12, centerY - pillH / 2));
+
+    this.drawRoundedPillPath(ctx, pillX, pillY, pillW, pillH, pillH / 2);
+    ctx.shadowColor = 'rgba(4, 10, 24, 0.48)';
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 2;
+    ctx.fillStyle = 'rgba(16, 24, 44, 0.84)';
+    ctx.fill();
+
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.strokeStyle = 'rgba(255, 198, 152, 0.62)';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255, 238, 210, 0.96)';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, pillX + pillW / 2, pillY + pillH / 2 + 0.5);
+    ctx.restore();
+  }
+
   private drawDropStar(ctx: CanvasRenderingContext2D, x: number, y: number): void {
     ctx.save();
     ctx.translate(x, y);
@@ -2170,61 +2300,74 @@ export class ChristmasMergeGame {
     ctx.restore();
 
     let predicted: LandingPrediction | null = null;
+    let cancelHintPos: { x: number; y: number } | null = null;
     if (this.started && !this.isGameOver && this.canDrop && !this.magnetSelecting) {
       const r = TIERS[this.currentTier].radius;
       const x = this.clampAimX(this.aimX, this.currentTier);
-      predicted = this.predictLanding(x, this.currentTier);
+      const cancelPreview = this.isPointerAiming && this.isDropCancelled;
 
-      ctx.save();
-      const dxRay = predicted.x - x;
-      const dyRay = predicted.y - DROP_Y;
-      const rayLen = Math.hypot(dxRay, dyRay);
-      if (rayLen > r * 2 + 4) {
-        const ux = dxRay / rayLen;
-        const uy = dyRay / rayLen;
-        ctx.beginPath();
-        ctx.setLineDash([3, 6]);
-        ctx.moveTo(x + ux * (r + 4), DROP_Y + uy * (r + 4));
-        ctx.lineTo(predicted.x - ux * (r + 2), predicted.y - uy * (r + 2));
-        ctx.strokeStyle = predicted.canMerge
-          ? 'rgba(255, 232, 122, 0.92)'
-          : 'rgba(255, 244, 204, 0.64)';
-        ctx.lineWidth = predicted.canMerge ? 2.4 : 1.8;
-        ctx.stroke();
-        ctx.setLineDash([]);
+      if (!cancelPreview) {
+        predicted = this.predictLanding(x, this.currentTier);
+      } else {
+        cancelHintPos = { x, y: DROP_Y + r + 18 };
       }
 
-      if (predicted.y > DROP_Y + 12) {
-        const pulse = 0.72 + 0.28 * Math.sin(this.pulseClock * 7);
-        ctx.beginPath();
-        ctx.arc(predicted.x, predicted.y, r - 1, 0, Math.PI * 2);
-        if (predicted.canMerge) {
-          ctx.fillStyle = `rgba(255, 224, 110, ${0.18 * pulse})`;
-          ctx.fill();
-          ctx.setLineDash([5, 4]);
-          ctx.strokeStyle = `rgba(255, 234, 130, ${0.94 * pulse})`;
-          ctx.lineWidth = 2.2;
-          ctx.stroke();
-          ctx.setLineDash([]);
-
-          const tagY = Math.max(DANGER_Y + 14, predicted.y - r - 12);
-          ctx.font = '800 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.lineWidth = 3;
-          ctx.strokeStyle = 'rgba(10, 22, 36, 0.85)';
-          ctx.strokeText('✨ 可合成', predicted.x, tagY);
-          ctx.fillStyle = '#ffe878';
-          ctx.fillText('✨ 可合成', predicted.x, tagY);
-        } else {
-          ctx.fillStyle = 'rgba(255, 246, 220, 0.1)';
-          ctx.fill();
-          ctx.setLineDash([4, 5]);
-          ctx.strokeStyle = 'rgba(255, 242, 196, 0.65)';
-          ctx.lineWidth = 1.6;
+      ctx.save();
+      if (predicted) {
+        const dxRay = predicted.x - x;
+        const dyRay = predicted.y - DROP_Y;
+        const rayLen = Math.hypot(dxRay, dyRay);
+        if (rayLen > r * 2 + 4) {
+          const ux = dxRay / rayLen;
+          const uy = dyRay / rayLen;
+          ctx.beginPath();
+          ctx.setLineDash([3, 6]);
+          ctx.moveTo(x + ux * (r + 4), DROP_Y + uy * (r + 4));
+          ctx.lineTo(predicted.x - ux * (r + 2), predicted.y - uy * (r + 2));
+          ctx.strokeStyle = predicted.canMerge
+            ? 'rgba(255, 232, 122, 0.92)'
+            : 'rgba(255, 244, 204, 0.64)';
+          ctx.lineWidth = predicted.canMerge ? 2.4 : 1.8;
           ctx.stroke();
           ctx.setLineDash([]);
         }
+
+        if (predicted.y > DROP_Y + 12) {
+          const pulse = 0.72 + 0.28 * Math.sin(this.pulseClock * 7);
+          ctx.beginPath();
+          ctx.arc(predicted.x, predicted.y, r - 1, 0, Math.PI * 2);
+          if (predicted.canMerge) {
+            ctx.fillStyle = `rgba(255, 224, 110, ${0.18 * pulse})`;
+            ctx.fill();
+            ctx.setLineDash([5, 4]);
+            ctx.strokeStyle = `rgba(255, 234, 130, ${0.94 * pulse})`;
+            ctx.lineWidth = 2.2;
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            const tagY = Math.max(DANGER_Y + 14, predicted.y - r - 12);
+            ctx.font = '800 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = 'rgba(10, 22, 36, 0.85)';
+            ctx.strokeText('✨ 可合成', predicted.x, tagY);
+            ctx.fillStyle = '#ffe878';
+            ctx.fillText('✨ 可合成', predicted.x, tagY);
+          } else {
+            ctx.fillStyle = 'rgba(255, 246, 220, 0.1)';
+            ctx.fill();
+            ctx.setLineDash([4, 5]);
+            ctx.strokeStyle = 'rgba(255, 242, 196, 0.65)';
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+        }
+      }
+
+      if (cancelPreview) {
+        ctx.globalAlpha = 0.38;
       }
 
       ctx.beginPath();
@@ -2330,12 +2473,17 @@ export class ChristmasMergeGame {
     }
 
     this.drawMagnetArcs(ctx);
+    if (cancelHintPos) {
+      this.drawCancelDropPill(ctx, cancelHintPos.x, cancelHintPos.y);
+    }
     this.effects.render(ctx);
     ctx.restore();
   }
 
   public destroy(): void {
     cancelAnimationFrame(this.rafId);
+    this.cleanupInputListeners?.();
+    this.cleanupInputListeners = null;
     Matter.World.clear(this.engine.world, false);
     Matter.Engine.clear(this.engine);
   }

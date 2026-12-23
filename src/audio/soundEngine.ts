@@ -491,6 +491,8 @@ export class ChristmasSoundEngine {
   private longNoiseBuffer: AudioBuffer | null = null;
 
   private muted = false;
+  private backgroundPaused = false;
+  private suspendTimer: number | null = null;
   private shuffleBag: number[] = [];
   private currentTrackIdx = -1;
   private activeSessionId = 0;
@@ -505,6 +507,18 @@ export class ChristmasSoundEngine {
     document.addEventListener('WeixinJSBridgeReady', () => {
       this.unlock();
     });
+    const reviveOnGesture = () => {
+      if (
+        this.ctx &&
+        !this.muted &&
+        !document.hidden &&
+        (this.backgroundPaused || (this.ctx.state !== 'running' && this.ctx.state !== 'closed'))
+      ) {
+        this.unlock();
+      }
+    };
+    document.addEventListener('pointerdown', reviveOnGesture, { passive: true });
+    document.addEventListener('touchstart', reviveOnGesture, { passive: true });
   }
 
   public getCurrentTrack(): TrackMeta {
@@ -520,11 +534,14 @@ export class ChristmasSoundEngine {
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.78, this.ctx.currentTime, 0.04);
+      const target = muted || this.backgroundPaused ? 0 : 0.78;
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setTargetAtTime(target, now, 0.04);
     }
     if (muted) {
       this.fadeOutActiveTrack(0.25);
-    } else if (this.ctx) {
+    } else if (this.ctx && !this.backgroundPaused) {
       this.startOrResumeBgm(0.65);
     }
   }
@@ -534,7 +551,76 @@ export class ChristmasSoundEngine {
     return this.muted;
   }
 
+  public pauseForBackground(): void {
+    const wasBackgroundPaused = this.backgroundPaused;
+    this.backgroundPaused = true;
+
+    // Stop scheduling new BGM notes & fade out cleanly without changing `this.muted`
+    if (!wasBackgroundPaused || this.activeTimer !== null || this.activeTrackGain !== null) {
+      this.fadeOutActiveTrack(0.1);
+    }
+
+    if (!this.ctx) return;
+
+    if (!wasBackgroundPaused && this.masterGain) {
+      const now = this.ctx.currentTime;
+      try {
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setValueAtTime(Math.max(0.0001, this.masterGain.gain.value), now);
+        this.masterGain.gain.linearRampToValueAtTime(0.0001, now + 0.08);
+      } catch {
+        // Ignore ramp edge errors
+      }
+    }
+
+    if (this.ctx.state === 'running' && this.suspendTimer === null) {
+      this.suspendTimer = window.setTimeout(() => {
+        this.suspendTimer = null;
+        if (this.backgroundPaused && this.ctx && this.ctx.state === 'running') {
+          this.ctx.suspend().catch(() => {});
+        }
+      }, 100);
+    }
+  }
+
+  public resumeFromBackground(): void {
+    const wasBackgroundPaused = this.backgroundPaused;
+    this.backgroundPaused = false;
+    if (this.suspendTimer !== null) {
+      clearTimeout(this.suspendTimer);
+      this.suspendTimer = null;
+    }
+
+    if (!this.ctx || this.muted) return;
+
+    if (this.masterGain && (wasBackgroundPaused || this.masterGain.gain.value < 0.75)) {
+      const now = this.ctx.currentTime;
+      try {
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setValueAtTime(Math.max(0.0001, this.masterGain.gain.value), now);
+        this.masterGain.gain.linearRampToValueAtTime(0.78, now + 0.08);
+      } catch {
+        this.masterGain.gain.setTargetAtTime(0.78, now, 0.03);
+      }
+    }
+
+    if (this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
+      this.ctx.resume().catch(() => {});
+    }
+
+    if (this.activeTimer === null) {
+      this.startOrResumeBgm(0.55);
+    }
+  }
+
   public unlock(): void {
+    const wasBackgroundPaused = this.backgroundPaused;
+    this.backgroundPaused = false;
+    if (this.suspendTimer !== null) {
+      clearTimeout(this.suspendTimer);
+      this.suspendTimer = null;
+    }
+
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -556,14 +642,27 @@ export class ChristmasSoundEngine {
 
       this.noiseBuffer = this.createSleighNoiseBuffer(this.ctx);
       this.longNoiseBuffer = this.createLongNoiseBuffer(this.ctx);
+    } else if (
+      this.masterGain &&
+      !this.muted &&
+      (wasBackgroundPaused || this.masterGain.gain.value < 0.75)
+    ) {
+      const now = this.ctx.currentTime;
+      try {
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setValueAtTime(Math.max(0.0001, this.masterGain.gain.value), now);
+        this.masterGain.gain.linearRampToValueAtTime(0.78, now + 0.08);
+      } catch {
+        this.masterGain.gain.setTargetAtTime(0.78, now, 0.03);
+      }
     }
 
-    if (this.ctx.state === 'suspended') {
+    if (this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
       this.ctx.resume().catch(() => {});
     }
 
     if (!this.muted && this.activeTimer === null) {
-      this.startOrResumeBgm(0.95);
+      this.startOrResumeBgm(wasBackgroundPaused ? 0.55 : 0.95);
     }
   }
 
@@ -600,7 +699,7 @@ export class ChristmasSoundEngine {
   }
 
   private startOrResumeBgm(fadeInSec: number): void {
-    if (this.muted || !this.ctx || !this.bgmBus) return;
+    if (this.muted || this.backgroundPaused || !this.ctx || !this.bgmBus) return;
     const idx = this.currentTrackIdx >= 0 ? this.currentTrackIdx : this.popNextShuffleIndex();
     this.crossfadeToTrack(idx, 0.5, fadeInSec);
   }
@@ -634,7 +733,7 @@ export class ChristmasSoundEngine {
   }
 
   private crossfadeToTrack(trackIdx: number, fadeOutSec: number, fadeInSec: number): void {
-    if (!this.ctx || !this.bgmBus || this.muted) return;
+    if (!this.ctx || !this.bgmBus || this.muted || this.backgroundPaused) return;
 
     // Fade out outgoing track smoothly while incoming track fades in
     this.fadeOutActiveTrack(fadeOutSec);
@@ -655,7 +754,7 @@ export class ChristmasSoundEngine {
     let stepIdx = 0;
 
     const scheduleStep = () => {
-      if (sessionId !== this.activeSessionId || this.muted || !this.ctx) return;
+      if (sessionId !== this.activeSessionId || this.muted || this.backgroundPaused || !this.ctx) return;
 
       if (stepIdx >= song.steps.length) {
         // Song finished -> smoothly crossfade into next random song!
@@ -854,7 +953,7 @@ export class ChristmasSoundEngine {
     duration: number,
     delaySec = 0
   ): void {
-    if (!this.ctx || !this.sfxBus || this.muted || this.ctx.state !== 'running') return;
+    if (!this.ctx || !this.sfxBus || this.muted || this.backgroundPaused || this.ctx.state !== 'running') return;
     this.playBgmVoice(this.sfxBus, voice, freq, volume, duration, delaySec);
   }
 
@@ -863,7 +962,7 @@ export class ChristmasSoundEngine {
   }
 
   public playDrop(): void {
-    if (!this.ctx || !this.sfxBus || this.muted || this.ctx.state !== 'running') return;
+    if (!this.ctx || !this.sfxBus || this.muted || this.backgroundPaused || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -883,7 +982,7 @@ export class ChristmasSoundEngine {
   }
 
   public playCollide(speed: number, tierA?: number, tierB?: number): void {
-    if (!this.ctx || !this.sfxBus || this.muted || this.ctx.state !== 'running') return;
+    if (!this.ctx || !this.sfxBus || this.muted || this.backgroundPaused || this.ctx.state !== 'running') return;
     const nowMs = performance.now();
     if (nowMs - this.lastCollideAt < 75) return;
     this.lastCollideAt = nowMs;
@@ -1055,7 +1154,7 @@ export class ChristmasSoundEngine {
       this.vibrate(10);
     }
 
-    if (!this.ctx || !this.sfxBus || this.muted || this.ctx.state !== 'running') return;
+    if (!this.ctx || !this.sfxBus || this.muted || this.backgroundPaused || this.ctx.state !== 'running') return;
 
     const safeCombo = Math.max(1, combo);
     const idx = Math.min(PENTATONIC_HZ.length - 1, Math.max(0, newTier + Math.min(3, safeCombo - 1)));
@@ -1128,7 +1227,7 @@ export class ChristmasSoundEngine {
   }
 
   public playMeteorWhoosh(): void {
-    if (!this.ctx || !this.sfxBus || this.muted || this.ctx.state !== 'running') return;
+    if (!this.ctx || !this.sfxBus || this.muted || this.backgroundPaused || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
 
     // 1. Soft dreamy airy rising-falling bandpass sweep
@@ -1181,7 +1280,7 @@ export class ChristmasSoundEngine {
   }
 
   public playDistantFirework(): void {
-    if (!this.ctx || !this.sfxBus || this.muted || this.ctx.state !== 'running') return;
+    if (!this.ctx || !this.sfxBus || this.muted || this.backgroundPaused || this.ctx.state !== 'running') return;
     this.scheduleDistantFireworkBurst(0.06, 1.0);
     this.scheduleDistantFireworkBurst(0.52, 0.82);
     this.scheduleDistantFireworkBurst(1.02, 0.72);
@@ -1266,10 +1365,10 @@ export class ChristmasSoundEngine {
   }
 
   public playSleighJingle(): void {
-    if (!this.ctx || !this.sfxBus || this.muted || this.ctx.state !== 'running') return;
+    if (!this.ctx || !this.sfxBus || this.muted || this.backgroundPaused || this.ctx.state !== 'running') return;
     [0, 110, 220, 360].forEach((delay, idx) => {
       setTimeout(() => {
-        if (!this.sfxBus || this.muted) return;
+        if (!this.sfxBus || this.muted || this.backgroundPaused) return;
         this.playSleighShaker(this.sfxBus, 0.055);
         this.playSfxBell(idx % 2 === 0 ? 1567.98 : 1760, 0.08, 0.18);
       }, delay);
