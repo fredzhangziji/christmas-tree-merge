@@ -78,7 +78,7 @@ document.body.style.backgroundImage = `url('${getAssetUrl('assets/bg-christmas.j
 startLogo.src = getAssetUrl('assets/sprites/gift-logo.png');
 
 // Start full-screen ambient snow
-startBackgroundSnow(snowCanvas);
+const snowController = startBackgroundSnow(snowCanvas);
 
 // Lock stage-frame to exact BOARD_WIDTH / BOARD_HEIGHT ratio on every viewport & WeChat WebView
 function fitStageFrame(): void {
@@ -294,8 +294,8 @@ const game = new ChristmasMergeGame(gameCanvas, {
   onDrop: () => {
     sound.playDrop();
   },
-  onCollide: (speed) => {
-    sound.playCollide(speed);
+  onCollide: (speed, tierA, tierB) => {
+    sound.playCollide(speed, tierA, tierB);
   },
   onMerge: (newTier, combo) => {
     sound.playMerge(newTier, combo);
@@ -343,6 +343,15 @@ const game = new ChristmasMergeGame(gameCanvas, {
   onGameOver: (snapshot) => {
     sound.playGameOver();
     void openPosterModal(snapshot, true);
+  },
+  onAtmosphereChange: (level) => {
+    snowController.setAtmosphere(level);
+  },
+  onMeteor: () => {
+    sound.playMeteorWhoosh();
+  },
+  onGrandFireworks: () => {
+    sound.playDistantFirework();
   },
 });
 

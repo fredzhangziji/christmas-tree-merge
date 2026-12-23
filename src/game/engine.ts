@@ -19,6 +19,7 @@ interface OrnamentBody extends Matter.Body {
   ornamentTier?: number;
   spawnedAt?: number;
   hasCollided?: boolean;
+  lastSnowPuffAt?: number;
   popScale?: number;
   popVel?: number;
   squash?: number;
@@ -31,6 +32,8 @@ interface BokehMote {
   y: number;
   r: number;
   speedY: number;
+  vx: number;
+  vy: number;
   phase: number;
   alpha: number;
   hue: 'gold' | 'ice';
@@ -47,6 +50,7 @@ interface FairyBulb {
   x: number;
   y: number;
   tilt: number;
+  sagWeight: number;
   core: string;
   glass: string;
   edge: string;
@@ -100,7 +104,7 @@ export interface GameSnapshot {
 export interface GameCallbacks {
   onUpdate: (snapshot: GameSnapshot) => void;
   onDrop: (tier: number) => void;
-  onCollide: (speed: number) => void;
+  onCollide: (speed: number, tierA?: number, tierB?: number) => void;
   onMerge: (newTier: number, combo: number, points: number) => void;
   onMagnetCharged: () => void;
   onMagnetCast: (tier: number, pairCount: number) => void;
@@ -112,6 +116,9 @@ export interface GameCallbacks {
   onShake: () => void;
   onReroll: (newTier: number) => void;
   onGameOver: (snapshot: GameSnapshot) => void;
+  onAtmosphereChange?: (level: 0 | 1 | 2) => void;
+  onMeteor?: () => void;
+  onGrandFireworks?: () => void;
 }
 
 const STORAGE_BEST_KEY = 'xmas_merge_best_v1';
@@ -157,6 +164,7 @@ function buildFairyGarland(): FairyBulb[] {
       x,
       y,
       tilt: slope,
+      sagWeight: 2 * localU * (1 - localU),
       ...col,
       scale: i % 2 === 0 ? 1.0 : 0.9,
     });
@@ -218,6 +226,13 @@ export class ChristmasMergeGame {
   private lastMergeTime = 0;
   private comboCount = 0;
   private dangerElapsed = 0;
+  private nervousBodies = new Set<OrnamentBody>();
+
+  // Sensory & Tactile Polish State
+  private hitStopRemaining = 0;
+  private garlandSway = 0;
+  private garlandSwayVel = 0;
+  private atmosphereLevel: 0 | 1 | 2 = 0;
 
   private started = false;
   private isGameOver = false;
@@ -261,10 +276,63 @@ export class ChristmasMergeGame {
       y: Math.random() * BOARD_HEIGHT,
       r: 1.1 + Math.random() * 2.4,
       speedY: 7 + Math.random() * 14,
+      vx: 0,
+      vy: 0,
       phase: Math.random() * Math.PI * 2,
       alpha: 0.12 + Math.random() * 0.24,
       hue: idx % 3 === 0 ? 'gold' : 'ice',
     }));
+  }
+
+  private blastMotes(x: number, y: number, radius: number): void {
+    const blastRange = Math.max(96, radius * 2.8);
+    for (const m of this.motes) {
+      const dx = m.x - x;
+      const dy = m.y - y;
+      const dist = Math.hypot(dx, dy);
+      if (dist >= blastRange) continue;
+
+      let nx: number;
+      let ny: number;
+      if (dist < 0.001) {
+        const randAng = Math.random() * Math.PI * 2;
+        nx = Math.cos(randAng);
+        ny = Math.sin(randAng);
+      } else {
+        nx = dx / dist;
+        ny = dy / dist;
+      }
+
+      const falloff = 1 - dist / blastRange;
+      const impulse = (115 + radius * 2.4) * (0.35 + 0.65 * falloff);
+      m.vx += nx * impulse;
+      m.vy += ny * impulse;
+
+      const speed = Math.hypot(m.vx, m.vy);
+      const maxSpeed = 340;
+      if (speed > maxSpeed) {
+        m.vx = (m.vx / speed) * maxSpeed;
+        m.vy = (m.vy / speed) * maxSpeed;
+      }
+    }
+  }
+
+  private computeAtmosphereLevel(maxTier: number): 0 | 1 | 2 {
+    if (maxTier >= 10) return 2;
+    if (maxTier >= 8) return 1;
+    return 0;
+  }
+
+  private kickGarlandSway(sourceX: number, strength: number): void {
+    const dir =
+      Math.abs(sourceX - BOARD_WIDTH / 2) < 8
+        ? Math.random() < 0.5
+          ? 1
+          : -1
+        : sourceX < BOARD_WIDTH / 2
+          ? 1
+          : -1;
+    this.garlandSwayVel += dir * strength;
   }
 
   private loadNumber(key: string, fallback: number): number {
@@ -545,7 +613,11 @@ export class ChristmasMergeGame {
     Matter.Events.on(this.engine, 'collisionStart', (event) => {
       if (this.isGameOver) return;
 
+      const now = performance.now();
       let strongestImpact = 0;
+      let strongestTierA: number | undefined;
+      let strongestTierB: number | undefined;
+
       for (const pair of event.pairs) {
         const a = pair.bodyA as OrnamentBody;
         const b = pair.bodyB as OrnamentBody;
@@ -556,7 +628,31 @@ export class ChristmasMergeGame {
         const dvx = a.velocity.x - b.velocity.x;
         const dvy = a.velocity.y - b.velocity.y;
         const relSpeed = Math.hypot(dvx, dvy);
-        if (relSpeed > strongestImpact) strongestImpact = relSpeed;
+        if (relSpeed > strongestImpact) {
+          strongestImpact = relSpeed;
+          strongestTierA = a.ornamentTier;
+          strongestTierB = b.ornamentTier;
+        }
+
+        if (relSpeed > 1.8) {
+          if (
+            a.label === 'floor' &&
+            b.ornamentTier !== undefined &&
+            b.ornamentTier >= 5 &&
+            now - (b.lastSnowPuffAt ?? 0) > 140
+          ) {
+            b.lastSnowPuffAt = now;
+            this.effects.spawnSnowPuff(b.position.x, FLOOR_Y, TIERS[b.ornamentTier].radius);
+          } else if (
+            b.label === 'floor' &&
+            a.ornamentTier !== undefined &&
+            a.ornamentTier >= 5 &&
+            now - (a.lastSnowPuffAt ?? 0) > 140
+          ) {
+            a.lastSnowPuffAt = now;
+            this.effects.spawnSnowPuff(a.position.x, FLOOR_Y, TIERS[a.ornamentTier].radius);
+          }
+        }
 
         if (relSpeed > 2.2) {
           this.triggerJellySquash(a, relSpeed);
@@ -577,7 +673,7 @@ export class ChristmasMergeGame {
       }
 
       if (strongestImpact > 1.8) {
-        this.callbacks.onCollide(strongestImpact);
+        this.callbacks.onCollide(strongestImpact, strongestTierA, strongestTierB);
       }
     });
   }
@@ -706,6 +802,15 @@ export class ChristmasMergeGame {
     this.comboCount = 0;
     this.lastMergeTime = 0;
     this.dangerElapsed = 0;
+    this.nervousBodies.clear();
+    this.hitStopRemaining = 0;
+    this.garlandSway = 0;
+    this.garlandSwayVel = 0;
+    this.atmosphereLevel = 0;
+    for (const m of this.motes) {
+      m.vx = 0;
+      m.vy = 0;
+    }
     this.isGameOver = false;
     this.started = alreadyStarted;
 
@@ -716,6 +821,7 @@ export class ChristmasMergeGame {
     this.canDrop = true;
     this.dropReadyAt = 0;
 
+    this.callbacks.onAtmosphereChange?.(0);
     this.emitSnapshot();
   }
 
@@ -781,6 +887,7 @@ export class ChristmasMergeGame {
       body.squashVel = (body.squashVel ?? 0) + 1.8;
     }
     this.effects.triggerShake(0.32, 7);
+    this.garlandSwayVel += (Math.random() < 0.5 ? 1 : -1) * 5.5;
     this.callbacks.onShake();
     this.emitSnapshot();
     return true;
@@ -1073,6 +1180,10 @@ export class ChristmasMergeGame {
         if (!wasActive) {
           this.callbacks.onFeverStart();
         }
+        if (!wasActive || this.comboCount === 3) {
+          this.effects.spawnShootingStar(BOARD_WIDTH);
+          this.callbacks.onMeteor?.();
+        }
       }
 
       const feverMult = this.feverRemaining > 0 ? 2 : 1;
@@ -1082,6 +1193,13 @@ export class ChristmasMergeGame {
         const mergedBody = this.createOrnamentBody(nextTier, mx, my, 0.56, 7.2);
         mergedBody.hasCollided = true;
         mergedBody.squashVel = -2.1;
+
+        this.blastMotes(mergedBody.position.x, mergedBody.position.y, TIERS[nextTier].radius);
+        if (nextTier >= 5) {
+          const hitStopDuration = nextTier >= 8 ? 0.055 : 0.042;
+          this.hitStopRemaining = Math.max(this.hitStopRemaining, hitStopDuration);
+          this.kickGarlandSway(mergedBody.position.x, 2.8);
+        }
 
         const pushRadius = TIERS[nextTier].radius * 2.1;
         for (const other of this.bodies) {
@@ -1124,6 +1242,8 @@ export class ChristmasMergeGame {
 
         if (nextTier === MAX_TIER) {
           this.effects.spawnGrandCelebration(BOARD_WIDTH, BOARD_HEIGHT);
+          this.effects.spawnDistantFireworks(BOARD_WIDTH, BOARD_HEIGHT);
+          this.callbacks.onGrandFireworks?.();
           if (!this.grandTreeNotified) {
             this.grandTreeNotified = true;
             this.callbacks.onGrandTree();
@@ -1131,9 +1251,14 @@ export class ChristmasMergeGame {
         }
       } else {
         const points = 4096 * feverMult;
+        this.blastMotes(mx, my, TIERS[MAX_TIER].radius);
+        this.hitStopRemaining = Math.max(this.hitStopRemaining, 0.055);
+        this.kickGarlandSway(mx, 2.8);
         this.addScore(points, MAX_TIER);
         this.effects.spawnMergeBurst(mx, my, MAX_TIER, points, this.comboCount);
         this.effects.spawnGrandCelebration(BOARD_WIDTH, BOARD_HEIGHT);
+        this.effects.spawnDistantFireworks(BOARD_WIDTH, BOARD_HEIGHT);
+        this.callbacks.onGrandFireworks?.();
         this.callbacks.onMerge(MAX_TIER, this.comboCount, points);
       }
     }
@@ -1143,6 +1268,11 @@ export class ChristmasMergeGame {
     this.score += points;
     if (achievedTier > this.maxTierThisRun) {
       this.maxTierThisRun = achievedTier;
+      const nextAtmosphere = this.computeAtmosphereLevel(this.maxTierThisRun);
+      if (nextAtmosphere !== this.atmosphereLevel) {
+        this.atmosphereLevel = nextAtmosphere;
+        this.callbacks.onAtmosphereChange?.(nextAtmosphere);
+      }
     }
     if (achievedTier > this.unlockedMaxTier) {
       this.unlockedMaxTier = achievedTier;
@@ -1159,6 +1289,7 @@ export class ChristmasMergeGame {
     if (!this.started || this.isGameOver) return;
 
     let breaching = false;
+    const nearDanger: OrnamentBody[] = [];
     for (const body of this.bodies) {
       const tier = body.ornamentTier;
       if (tier === undefined) continue;
@@ -1169,7 +1300,9 @@ export class ChristmasMergeGame {
       const topEdge = body.position.y - TIERS[tier].radius;
       if (topEdge < DANGER_Y) {
         breaching = true;
-        break;
+      }
+      if (topEdge < DANGER_Y + 10) {
+        nearDanger.push(body);
       }
     }
 
@@ -1179,6 +1312,7 @@ export class ChristmasMergeGame {
       if (this.dangerElapsed >= DANGER_HOLD_SECONDS) {
         this.isGameOver = true;
         this.dangerElapsed = DANGER_HOLD_SECONDS;
+        this.nervousBodies.clear();
         this.magnetSelecting = false;
         this.activeMagnet = null;
         this.emitSnapshot();
@@ -1187,6 +1321,13 @@ export class ChristmasMergeGame {
       }
     } else {
       this.dangerElapsed = Math.max(0, this.dangerElapsed - dt * 2.2);
+    }
+
+    this.nervousBodies.clear();
+    if (this.dangerElapsed > 0.15) {
+      for (const b of nearDanger) {
+        this.nervousBodies.add(b);
+      }
     }
 
     const nextRatio = Math.min(1, this.dangerElapsed / DANGER_HOLD_SECONDS);
@@ -1247,14 +1388,35 @@ export class ChristmasMergeGame {
       }
     }
 
+    // Fairy-light garland physical pendulum spring biased gently by tilt gravity
+    const garlandTarget = this.currentTiltX * 0.16;
+    const garlandAccel = (garlandTarget - this.garlandSway) * 28 - this.garlandSwayVel * 3.2;
+    this.garlandSwayVel += garlandAccel * dt;
+    this.garlandSway = Math.max(-1.4, Math.min(1.4, this.garlandSway + this.garlandSwayVel * dt));
+    if (Math.abs(this.garlandSway - garlandTarget) < 0.0005 && Math.abs(this.garlandSwayVel) < 0.001) {
+      this.garlandSway = garlandTarget;
+      this.garlandSwayVel = 0;
+    }
+
     const breezeWind = this.breezeEvent ? this.breezeEvent.dir * 68 : 0;
+    const moteDamp = Math.exp(-3.4 * dt);
     for (const m of this.motes) {
       m.phase += dt * 1.1;
-      m.y += m.speedY * dt;
-      m.x += (Math.sin(m.phase) * 7 + breezeWind) * dt;
+      m.vx *= moteDamp;
+      m.vy *= moteDamp;
+      if (Math.abs(m.vx) < 0.2) m.vx = 0;
+      if (Math.abs(m.vy) < 0.2) m.vy = 0;
+
+      m.y += (m.speedY + m.vy) * dt;
+      m.x += (Math.sin(m.phase) * 7 + breezeWind + m.vx) * dt;
       if (m.y > BOARD_HEIGHT + 6) {
         m.y = -6;
         m.x = Math.random() * BOARD_WIDTH;
+        m.vx = 0;
+        m.vy = 0;
+      } else if (m.y < -10) {
+        m.y = -10;
+        m.vy = Math.abs(m.vy) * 0.35;
       }
       if (m.x < -8) m.x = BOARD_WIDTH + 6;
       if (m.x > BOARD_WIDTH + 8) m.x = -6;
@@ -1271,16 +1433,25 @@ export class ChristmasMergeGame {
     }
 
     if (!this.isGameOver) {
-      this.updateAmbientChristmasEvents(rawDt);
-      this.physicsAccumulator += rawDt * 1000;
-      while (this.physicsAccumulator >= FIXED_STEP_MS) {
-        this.applyTiltedGravity();
-        this.applyMagicAndWeatherForces();
-        Matter.Engine.update(this.engine, FIXED_STEP_MS);
-        this.processPendingMerges(now);
-        this.physicsAccumulator -= FIXED_STEP_MS;
+      if (this.hitStopRemaining > 0) {
+        this.hitStopRemaining = Math.max(0, this.hitStopRemaining - rawDt);
+        this.physicsAccumulator = 0;
+      } else {
+        this.updateAmbientChristmasEvents(rawDt);
+        this.physicsAccumulator += rawDt * 1000;
+        while (this.physicsAccumulator >= FIXED_STEP_MS) {
+          this.applyTiltedGravity();
+          this.applyMagicAndWeatherForces();
+          Matter.Engine.update(this.engine, FIXED_STEP_MS);
+          this.processPendingMerges(now);
+          this.physicsAccumulator -= FIXED_STEP_MS;
+          if (this.hitStopRemaining > 0) {
+            this.physicsAccumulator = 0;
+            break;
+          }
+        }
+        this.checkDangerLine(rawDt, now);
       }
-      this.checkDangerLine(rawDt, now);
     }
 
     this.updateSprings(rawDt);
@@ -1290,30 +1461,249 @@ export class ChristmasMergeGame {
     this.rafId = requestAnimationFrame(this.loop);
   };
 
+  private drawStageAtmosphere(ctx: CanvasRenderingContext2D): void {
+    if (this.atmosphereLevel < 1) return;
+
+    ctx.save();
+    const t = this.pulseClock;
+    const isCarnival = this.atmosphereLevel >= 2;
+    const waveA = 0.5 + 0.5 * Math.sin(t * 0.9);
+    const waveB = 0.5 + 0.5 * Math.sin(t * 1.35 + 1.8);
+    const boost = isCarnival ? 1.32 : 1.0;
+
+    // Warm, brighter emerald-gold aurora wash inside the upper crystal box
+    const auroraHeight = isCarnival ? BOARD_HEIGHT * 0.56 : BOARD_HEIGHT * 0.46;
+    const wash = ctx.createLinearGradient(0, 0, BOARD_WIDTH * 0.85, auroraHeight);
+    wash.addColorStop(0, `rgba(68, 232, 166, ${(0.12 + 0.05 * waveA) * boost})`);
+    wash.addColorStop(0.42, `rgba(255, 224, 126, ${(0.11 + 0.05 * waveB) * boost})`);
+    wash.addColorStop(0.75, `rgba(104, 228, 198, ${(0.07 + 0.03 * waveA) * boost})`);
+    wash.addColorStop(1, 'rgba(255, 224, 126, 0)');
+    ctx.fillStyle = wash;
+    ctx.fillRect(0, 0, BOARD_WIDTH, auroraHeight);
+
+    // Sweeping silky aurora curtain ribbon
+    const ribbonShift = Math.sin(t * 0.65) * 26;
+    ctx.beginPath();
+    ctx.moveTo(-10, 0);
+    ctx.lineTo(BOARD_WIDTH + 10, 0);
+    ctx.lineTo(BOARD_WIDTH + 10, 128 + ribbonShift * 0.35);
+    ctx.bezierCurveTo(
+      BOARD_WIDTH * 0.72,
+      172 - ribbonShift * 0.6,
+      BOARD_WIDTH * 0.3,
+      96 + ribbonShift * 0.75,
+      -10,
+      148 - ribbonShift * 0.3
+    );
+    ctx.closePath();
+
+    const curtain = ctx.createLinearGradient(0, 14, BOARD_WIDTH, 165);
+    curtain.addColorStop(0, `rgba(92, 240, 178, ${(0.08 + 0.04 * waveB) * boost})`);
+    curtain.addColorStop(0.5, `rgba(255, 232, 146, ${(0.1 + 0.045 * waveA) * boost})`);
+    curtain.addColorStop(1, `rgba(116, 226, 212, ${(0.06 + 0.035 * waveB) * boost})`);
+    ctx.fillStyle = curtain;
+    ctx.fill();
+
+    // Level 2 (Grand Tree unlocked): gentle warm carnival shimmer
+    if (isCarnival) {
+      const shimmerAlpha = 0.09 + 0.05 * Math.sin(t * 2.4);
+      const warmGlow = ctx.createRadialGradient(
+        BOARD_WIDTH * (0.5 + 0.12 * Math.sin(t * 0.55)),
+        BOARD_HEIGHT * 0.22,
+        18,
+        BOARD_WIDTH * 0.5,
+        BOARD_HEIGHT * 0.26,
+        215
+      );
+      warmGlow.addColorStop(0, `rgba(255, 226, 132, ${shimmerAlpha * 1.45})`);
+      warmGlow.addColorStop(0.5, `rgba(255, 168, 192, ${shimmerAlpha * 0.62})`);
+      warmGlow.addColorStop(1, 'rgba(255, 226, 132, 0)');
+      ctx.fillStyle = warmGlow;
+      ctx.fillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT * 0.65);
+
+      for (let i = 0; i < 7; i++) {
+        const sx = ((i * 53 + 28) % (BOARD_WIDTH - 24)) + 12 + Math.sin(t * 0.8 + i * 1.9) * 8;
+        const sy = 26 + ((i * 31) % 140) + Math.cos(t * 0.9 + i * 1.3) * 5;
+        const twinkle = 0.5 + 0.5 * Math.sin(t * 3.1 + i * 2.2);
+        if (twinkle < 0.35) continue;
+        const a = ((twinkle - 0.35) / 0.65) * 0.52;
+        const arm = 2.4 + twinkle * 2.4;
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.globalAlpha = a;
+        ctx.strokeStyle = i % 2 === 0 ? '#fff5c8' : '#ffd8e8';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(-arm, 0);
+        ctx.lineTo(arm, 0);
+        ctx.moveTo(0, -arm);
+        ctx.lineTo(0, arm);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawSingleTeardrop(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    size: number,
+    tiltRad: number,
+    alpha: number
+  ): void {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(tiltRad);
+    ctx.globalAlpha = alpha;
+
+    ctx.beginPath();
+    ctx.moveTo(0, -size * 1.35);
+    ctx.bezierCurveTo(size * 0.85, -size * 0.2, size * 0.95, size * 0.85, 0, size * 0.95);
+    ctx.bezierCurveTo(-size * 0.95, size * 0.85, -size * 0.85, -size * 0.2, 0, -size * 1.35);
+    ctx.closePath();
+
+    const grad = ctx.createRadialGradient(-size * 0.22, size * 0.05, size * 0.1, 0, size * 0.15, size * 1.25);
+    grad.addColorStop(0, '#e8f9ff');
+    grad.addColorStop(0.42, '#79d4ff');
+    grad.addColorStop(0.88, '#2b9be8');
+    grad.addColorStop(1, '#1973c2');
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(18, 84, 152, 0.72)';
+    ctx.lineWidth = 0.85;
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.beginPath();
+    ctx.ellipse(-size * 0.24, size * 0.12, size * 0.2, size * 0.34, -0.35, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  private drawSweatDrops(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    radius: number,
+    seed: number
+  ): void {
+    const scale = Math.max(0.76, Math.min(1.22, radius / 34));
+    const anchorX = Math.min(BOARD_WIDTH - 9, cx + radius * 0.62);
+    const anchorY = Math.max(12, cy - radius * 0.56);
+
+    const cycle1 = (this.pulseClock * 1.85 + seed * 0.37) % 1;
+    const fade1 = cycle1 < 0.14 ? cycle1 / 0.14 : cycle1 > 0.82 ? (1 - cycle1) / 0.18 : 1;
+    const bob1 = Math.sin(this.pulseClock * 8.5 + seed) * 1.2 + cycle1 * 4.2;
+    this.drawSingleTeardrop(ctx, anchorX, anchorY + bob1, 3.6 * scale, 0.24, 0.94 * fade1);
+
+    if (radius >= 24) {
+      const cycle2 = (this.pulseClock * 1.85 + seed * 0.37 + 0.48) % 1;
+      const fade2 = cycle2 < 0.14 ? cycle2 / 0.14 : cycle2 > 0.82 ? (1 - cycle2) / 0.18 : 1;
+      const bob2 = Math.sin(this.pulseClock * 8.5 + seed + 1.8) * 0.9 + cycle2 * 3.0;
+      const secondX = Math.min(BOARD_WIDTH - 6, anchorX + 5.2 * scale);
+      const secondY = Math.max(10, anchorY - 4.6 * scale + bob2);
+      this.drawSingleTeardrop(ctx, secondX, secondY, 2.35 * scale, 0.36, 0.86 * fade2);
+    }
+  }
+
+  private drawHighTierSparkles(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    radius: number,
+    tier: number,
+    angle: number,
+    seed: number
+  ): void {
+    const specs =
+      tier === MAX_TIER
+        ? [
+            { ang: -2.2, dist: 0.45, speed: 2.3, phase: 0.0, color: '#fffef4', glow: 'rgba(255, 240, 160, 0.55)' },
+            { ang: -0.42, dist: 0.38, speed: 2.8, phase: 2.1, color: '#ffe896', glow: 'rgba(255, 224, 118, 0.55)' },
+            { ang: 1.78, dist: 0.48, speed: 2.0, phase: 4.1, color: '#fff7d6', glow: 'rgba(255, 244, 192, 0.5)' },
+          ]
+        : [
+            { ang: -2.35, dist: 0.46, speed: 2.1, phase: 0.5, color: '#ffffff', glow: 'rgba(220, 244, 255, 0.55)' },
+            { ang: -0.58, dist: 0.34, speed: 2.6, phase: 2.5, color: '#ffefb8', glow: 'rgba(255, 232, 150, 0.5)' },
+            { ang: 2.15, dist: 0.42, speed: 1.9, phase: 4.4, color: '#fff9e0', glow: 'rgba(255, 242, 186, 0.48)' },
+          ];
+
+    for (let i = 0; i < specs.length; i++) {
+      const sp = specs[i];
+      const breath = 0.5 + 0.5 * Math.sin(this.pulseClock * sp.speed + seed * 1.13 + sp.phase);
+      const strength = breath * breath;
+      if (strength < 0.1) continue;
+
+      const localAng = sp.ang + angle * 0.35;
+      const sx = cx + Math.cos(localAng) * radius * sp.dist;
+      const sy = cy + Math.sin(localAng) * radius * sp.dist;
+      const arm = (tier === MAX_TIER ? 6.6 : 5.6) * (0.45 + 0.55 * strength);
+      const waist = arm * 0.22;
+
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.rotate(this.pulseClock * 0.32 * (i % 2 === 0 ? 1 : -1));
+      ctx.globalAlpha = 0.22 + 0.7 * strength;
+
+      const halo = ctx.createRadialGradient(0, 0, 0.3, 0, 0, arm * 1.45);
+      halo.addColorStop(0, sp.glow);
+      halo.addColorStop(1, 'rgba(255, 244, 200, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 0, arm * 1.45, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(0, -arm);
+      ctx.quadraticCurveTo(waist * 0.6, -waist * 0.6, arm, 0);
+      ctx.quadraticCurveTo(waist * 0.6, waist * 0.6, 0, arm);
+      ctx.quadraticCurveTo(-waist * 0.6, waist * 0.6, -arm, 0);
+      ctx.quadraticCurveTo(-waist * 0.6, -waist * 0.6, 0, -arm);
+      ctx.closePath();
+      ctx.fillStyle = sp.color;
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(0, 0, 0.95, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
   private drawFairyLights(ctx: CanvasRenderingContext2D): void {
-    const feverBoost = this.feverRemaining > 0 ? 2.4 : 1.0;
+    const feverBoost = this.feverRemaining > 0 ? 2.4 : this.atmosphereLevel >= 2 ? 1.45 : 1.0;
+    const isCarnival = this.atmosphereLevel === 2;
+    const swagShiftX = this.garlandSway * 12;
+    const swagShiftY = Math.min(3.5, Math.abs(this.garlandSway) * 1.4);
     ctx.save();
 
     ctx.beginPath();
     ctx.moveTo(4, 7);
-    ctx.quadraticCurveTo(BOARD_WIDTH * 0.25, 29, BOARD_WIDTH * 0.5, 8);
-    ctx.quadraticCurveTo(BOARD_WIDTH * 0.75, 29, BOARD_WIDTH - 4, 7);
+    ctx.quadraticCurveTo(BOARD_WIDTH * 0.25 + swagShiftX, 29 - swagShiftY, BOARD_WIDTH * 0.5, 8);
+    ctx.quadraticCurveTo(BOARD_WIDTH * 0.75 + swagShiftX, 29 - swagShiftY, BOARD_WIDTH - 4, 7);
     ctx.strokeStyle = 'rgba(5, 10, 22, 0.45)';
     ctx.lineWidth = 3.2;
     ctx.stroke();
 
     ctx.beginPath();
     ctx.moveTo(4, 6);
-    ctx.quadraticCurveTo(BOARD_WIDTH * 0.25, 28, BOARD_WIDTH * 0.5, 7);
-    ctx.quadraticCurveTo(BOARD_WIDTH * 0.75, 28, BOARD_WIDTH - 4, 6);
+    ctx.quadraticCurveTo(BOARD_WIDTH * 0.25 + swagShiftX, 28 - swagShiftY, BOARD_WIDTH * 0.5, 7);
+    ctx.quadraticCurveTo(BOARD_WIDTH * 0.75 + swagShiftX, 28 - swagShiftY, BOARD_WIDTH - 4, 6);
     ctx.strokeStyle = '#334d3f';
     ctx.lineWidth = 2.2;
     ctx.stroke();
 
     ctx.beginPath();
     ctx.moveTo(4, 5.4);
-    ctx.quadraticCurveTo(BOARD_WIDTH * 0.25, 27.2, BOARD_WIDTH * 0.5, 6.4);
-    ctx.quadraticCurveTo(BOARD_WIDTH * 0.75, 27.2, BOARD_WIDTH - 4, 5.4);
+    ctx.quadraticCurveTo(BOARD_WIDTH * 0.25 + swagShiftX, 27.2 - swagShiftY, BOARD_WIDTH * 0.5, 6.4);
+    ctx.quadraticCurveTo(BOARD_WIDTH * 0.75 + swagShiftX, 27.2 - swagShiftY, BOARD_WIDTH - 4, 5.4);
     ctx.strokeStyle = 'rgba(255, 226, 152, 0.58)';
     ctx.lineWidth = 1;
     ctx.stroke();
@@ -1321,9 +1711,10 @@ export class ChristmasMergeGame {
     const microCount = 22;
     for (let i = 1; i < microCount; i++) {
       const t = i / microCount;
-      const mx = 10 + t * (BOARD_WIDTH - 20);
       const u = t < 0.5 ? t * 2 : (t - 0.5) * 2;
-      const my = 6.5 + 4 * u * (1 - u) * 11;
+      const sagWeight = 2 * u * (1 - u);
+      const mx = 10 + t * (BOARD_WIDTH - 20) + sagWeight * swagShiftX;
+      const my = 6.5 + 4 * u * (1 - u) * 11 - sagWeight * swagShiftY;
 
       ctx.save();
       ctx.translate(mx, my);
@@ -1341,8 +1732,14 @@ export class ChristmasMergeGame {
       if (i % 2 === 0) {
         const spark = 0.45 + 0.55 * Math.sin(this.pulseClock * 3.8 * feverBoost + i * 1.7);
         const mg = ctx.createRadialGradient(mx, my + 0.5, 0.4, mx, my + 0.5, 5.5);
-        mg.addColorStop(0, `rgba(255, 246, 204, ${0.85 * spark})`);
-        mg.addColorStop(1, 'rgba(255, 224, 130, 0)');
+        if (isCarnival) {
+          const microHue = (this.pulseClock * 54 + i * 24) % 360;
+          mg.addColorStop(0, `hsla(${microHue}, 95%, 84%, ${0.88 * spark})`);
+          mg.addColorStop(1, `hsla(${microHue}, 95%, 72%, 0)`);
+        } else {
+          mg.addColorStop(0, `rgba(255, 246, 204, ${0.85 * spark})`);
+          mg.addColorStop(1, 'rgba(255, 224, 130, 0)');
+        }
         ctx.fillStyle = mg;
         ctx.beginPath();
         ctx.arc(mx, my + 0.5, 5.5, 0, Math.PI * 2);
@@ -1354,18 +1751,26 @@ export class ChristmasMergeGame {
       const wave = 0.5 + 0.5 * Math.sin(this.pulseClock * 2.2 * feverBoost + idx * 1.18);
       const twinkle = 0.72 + 0.28 * wave;
       const s = bulb.scale;
+      const bx = bulb.x + bulb.sagWeight * swagShiftX;
+      const by = bulb.y - bulb.sagWeight * swagShiftY;
 
       ctx.save();
-      ctx.translate(bulb.x, bulb.y);
-      ctx.rotate(bulb.tilt);
+      ctx.translate(bx, by);
+      ctx.rotate(bulb.tilt + this.garlandSway * 0.28);
       ctx.scale(s, s);
 
-      const haloR = (this.feverRemaining > 0 ? 24 : 20) * twinkle;
+      const haloR = (this.feverRemaining > 0 ? 24 : isCarnival ? 23 : 20) * twinkle;
       const outerHalo = ctx.createRadialGradient(0, 7.5, 1, 0, 7.5, haloR);
       outerHalo.addColorStop(0, bulb.glow);
-      outerHalo.addColorStop(0.35, 'rgba(255, 226, 152, 0.24)');
-      outerHalo.addColorStop(1, 'rgba(255, 217, 112, 0)');
-      ctx.globalAlpha = 0.65 * twinkle;
+      if (isCarnival) {
+        const rainbowHue = (this.pulseClock * 62 + idx * 36) % 360;
+        outerHalo.addColorStop(0.4, `hsla(${rainbowHue}, 92%, 74%, 0.3)`);
+        outerHalo.addColorStop(1, `hsla(${rainbowHue}, 92%, 70%, 0)`);
+      } else {
+        outerHalo.addColorStop(0.35, 'rgba(255, 226, 152, 0.24)');
+        outerHalo.addColorStop(1, 'rgba(255, 217, 112, 0)');
+      }
+      ctx.globalAlpha = (isCarnival ? 0.76 : 0.65) * twinkle;
       ctx.fillStyle = outerHalo;
       ctx.beginPath();
       ctx.arc(0, 7.5, haloR, 0, Math.PI * 2);
@@ -1437,13 +1842,16 @@ export class ChristmasMergeGame {
       ctx.quadraticCurveTo(-2.35, 7.6, -1.2, 9.6);
       ctx.stroke();
 
-      if (wave > 0.62) {
-        const starAlpha = ((wave - 0.62) / 0.38) * 0.9;
-        const starR = 3.2 + (wave - 0.62) * 5;
+      const starThreshold = isCarnival ? 0.46 : 0.62;
+      if (wave > starThreshold) {
+        const starAlpha = ((wave - starThreshold) / (1 - starThreshold)) * 0.9;
+        const starR = 3.2 + (wave - starThreshold) * 5;
         ctx.save();
         ctx.translate(-1.3, 6.2);
         ctx.globalAlpha = starAlpha;
-        ctx.strokeStyle = '#fffdf0';
+        ctx.strokeStyle = isCarnival
+          ? `hsl(${(this.pulseClock * 75 + idx * 42) % 360}, 95%, 86%)`
+          : '#fffdf0';
         ctx.lineWidth = 0.9;
         ctx.beginPath();
         ctx.moveTo(-starR, 0);
@@ -1675,6 +2083,8 @@ export class ChristmasMergeGame {
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
 
+    this.drawStageAtmosphere(ctx);
+
     if (this.feverRemaining > 0) {
       const feverAlpha = 0.14 + 0.06 * Math.sin(this.pulseClock * 6);
       const fg = ctx.createRadialGradient(
@@ -1691,6 +2101,9 @@ export class ChristmasMergeGame {
       ctx.fillStyle = fg;
       ctx.fillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
     }
+
+    // Background romantic effects (shooting stars & distant fireworks behind 3D ornaments)
+    this.effects.renderBackground(ctx);
 
     // Soft violet-gold tint while choosing Magnet target
     if (this.magnetSelecting) {
@@ -1835,15 +2248,30 @@ export class ChristmasMergeGame {
       const r = TIERS[tier].radius;
       const pop = body.popScale ?? 1;
       const sq = body.squash ?? 0;
-      const sx = pop * (1 - sq);
-      const sy = pop * (1 + sq);
+      let sx = pop * (1 - sq);
+      let sy = pop * (1 + sq);
+      let drawX = body.position.x;
+      let drawY = body.position.y;
+
+      const isTargetTwin = Boolean(predicted?.canMerge && predicted.hitBody === body);
+      if (isTargetTwin) {
+        const bounceSin = Math.sin(this.pulseClock * 8.5);
+        drawY += -Math.abs(bounceSin) * 3.2;
+        sx *= 1 + 0.035 * bounceSin;
+        sy *= 1 - 0.035 * bounceSin;
+      }
+
+      const isNervous = this.dangerElapsed > 0.15 && this.nervousBodies.has(body);
+      if (isNervous) {
+        drawX += Math.sin(this.pulseClock * 42 + (body.id % 5) * 0.9) * 1.5;
+      }
 
       // Highlight magnet-selectable pairs with pulsing golden-magenta magic rings!
       if (selectableTiers && selectableTiers.has(tier)) {
         const pulse = 1 + Math.sin(this.pulseClock * 9) * 0.08;
         ctx.save();
         ctx.beginPath();
-        ctx.arc(body.position.x, body.position.y, (r + 4) * pulse, 0, Math.PI * 2);
+        ctx.arc(drawX, drawY, (r + 4) * pulse, 0, Math.PI * 2);
         ctx.strokeStyle = '#ffe578';
         ctx.lineWidth = 2.6;
         ctx.shadowColor = '#ff7ab8';
@@ -1851,53 +2279,32 @@ export class ChristmasMergeGame {
         ctx.stroke();
         ctx.restore();
       } else if (this.activeMagnet && this.activeMagnet.tier === tier) {
-        const glow = ctx.createRadialGradient(
-          body.position.x,
-          body.position.y,
-          r * 0.6,
-          body.position.x,
-          body.position.y,
-          r * 1.5
-        );
+        const glow = ctx.createRadialGradient(drawX, drawY, r * 0.6, drawX, drawY, r * 1.5);
         glow.addColorStop(0, 'rgba(255, 228, 122, 0.65)');
         glow.addColorStop(1, 'rgba(255, 118, 180, 0)');
         ctx.fillStyle = glow;
         ctx.beginPath();
-        ctx.arc(body.position.x, body.position.y, r * 1.5, 0, Math.PI * 2);
+        ctx.arc(drawX, drawY, r * 1.5, 0, Math.PI * 2);
         ctx.fill();
-      } else if (predicted?.canMerge && predicted.hitBody === body) {
+      } else if (isTargetTwin) {
         const pulse = 1 + Math.sin(this.pulseClock * 8) * 0.06;
-        const glow = ctx.createRadialGradient(
-          body.position.x,
-          body.position.y,
-          r * 0.75,
-          body.position.x,
-          body.position.y,
-          r * 1.38 * pulse
-        );
+        const glow = ctx.createRadialGradient(drawX, drawY, r * 0.75, drawX, drawY, r * 1.38 * pulse);
         glow.addColorStop(0, 'rgba(255, 232, 122, 0.55)');
         glow.addColorStop(1, 'rgba(255, 232, 122, 0)');
         ctx.fillStyle = glow;
         ctx.beginPath();
-        ctx.arc(body.position.x, body.position.y, r * 1.38 * pulse, 0, Math.PI * 2);
+        ctx.arc(drawX, drawY, r * 1.38 * pulse, 0, Math.PI * 2);
         ctx.fill();
       }
 
       if (tier === MAX_TIER) {
         const pulse = 1 + Math.sin(this.pulseClock * 4.5) * 0.07;
-        const glow = ctx.createRadialGradient(
-          body.position.x,
-          body.position.y,
-          r * 0.72,
-          body.position.x,
-          body.position.y,
-          r * 1.28 * pulse
-        );
+        const glow = ctx.createRadialGradient(drawX, drawY, r * 0.72, drawX, drawY, r * 1.28 * pulse);
         glow.addColorStop(0, 'rgba(255, 226, 118, 0.44)');
         glow.addColorStop(1, 'rgba(255, 226, 118, 0)');
         ctx.fillStyle = glow;
         ctx.beginPath();
-        ctx.arc(body.position.x, body.position.y, r * 1.28 * pulse, 0, Math.PI * 2);
+        ctx.arc(drawX, drawY, r * 1.28 * pulse, 0, Math.PI * 2);
         ctx.fill();
       }
 
@@ -1905,10 +2312,20 @@ export class ChristmasMergeGame {
       if (selectableTiers && !selectableTiers.has(tier)) {
         ctx.save();
         ctx.globalAlpha = 0.42;
-        drawTierSprite(ctx, tier, body.position.x, body.position.y, body.angle, sx, sy, undefined, false);
+        drawTierSprite(ctx, tier, drawX, drawY, body.angle, sx, sy, undefined, false);
         ctx.restore();
       } else {
-        drawTierSprite(ctx, tier, body.position.x, body.position.y, body.angle, sx, sy, undefined, true);
+        drawTierSprite(ctx, tier, drawX, drawY, body.angle, sx, sy, undefined, true);
+      }
+
+      // Interior breathing star glints on settled Lv.10 Snow Globe & Lv.11 Grand Tree
+      if (body.hasCollided && (tier === 9 || tier === MAX_TIER) && (!selectableTiers || selectableTiers.has(tier))) {
+        this.drawHighTierSparkles(ctx, drawX, drawY, r * pop, tier, body.angle, body.id);
+      }
+
+      // Cute animated glossy sky-blue teardrop sweat drops near upper-right temple when nervous!
+      if (isNervous) {
+        this.drawSweatDrops(ctx, drawX, drawY, r * pop, body.id);
       }
     }
 
