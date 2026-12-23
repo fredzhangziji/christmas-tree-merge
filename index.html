@@ -122,27 +122,13 @@
             <span class="corner-ornament bl" aria-hidden="true">✦</span>
             <span class="corner-ornament br" aria-hidden="true">✦</span>
 
-            <!-- 磁力选球施法提示条 -->
-            <div id="magnet-banner" class="magnet-banner hidden">
-              🧲 点选任意发光挂件，同款瞬间互吸！（点空白取消）
-            </div>
-
-            <!-- 高阶挂件首次解锁 3D 盲盒开箱特写卡 -->
-            <div id="blindbox-card" class="blindbox-card hidden" role="status">
-              <div class="blindbox-rays" aria-hidden="true"></div>
-              <div id="blindbox-badge" class="blindbox-badge">✨ 新盲盒解锁</div>
-              <img id="blindbox-img" class="blindbox-img" alt="新解锁圣诞盲盒" />
-              <div id="blindbox-name" class="blindbox-name">胖雪人</div>
-              <div id="blindbox-progress" class="blindbox-progress">图鉴收集 6 / 11</div>
-            </div>
-
-            <!-- 极光双倍得分时刻徽章 -->
+            <!-- 极光双倍得分时刻徽章（紧贴右上角，不挡中路下落） -->
             <div id="fever-pill" class="fever-pill hidden">
               <span>✨ 极光双倍 ×2</span>
               <span id="fever-time">8.0s</span>
             </div>
 
-            <!-- 顶部危险警戒倒计时提示 -->
+            <!-- 顶部危险警戒倒计时提示（紧贴左上角，不挡中路下落） -->
             <div id="danger-pill" class="danger-pill hidden">
               <span class="danger-dot"></span>
               <span id="danger-text">快超出警戒线！</span>
@@ -250,7 +236,23 @@
         </div>
       </div>
 
-      <!-- 轻提示 Toast -->
+      <!-- 磁力选球施法提示条（停靠顶部音乐栏，绝不遮挡画布） -->
+      <div id="magnet-banner" class="magnet-banner hidden">
+        🧲 点选任意发光挂件，同款瞬间互吸！（点空白取消）
+      </div>
+
+      <!-- 高阶挂件解锁 顶部成就横幅（停靠顶部 HUD，绝不遮挡画布） -->
+      <div id="blindbox-card" class="blindbox-card hidden" role="status">
+        <div class="blindbox-rays" aria-hidden="true"></div>
+        <img id="blindbox-img" class="blindbox-img" alt="新解锁圣诞盲盒" />
+        <div class="blindbox-info">
+          <div id="blindbox-badge" class="blindbox-badge">🏆 首次点亮</div>
+          <div id="blindbox-name" class="blindbox-name">胖雪人</div>
+        </div>
+        <div id="blindbox-progress" class="blindbox-progress">图鉴 6/11</div>
+      </div>
+
+      <!-- 轻提示 Toast（浮于音乐栏位置，绝不遮挡画布） -->
       <div id="toast" class="toast hidden"></div>
     </div>
     <script type="module" src="/src/main.ts"></script>

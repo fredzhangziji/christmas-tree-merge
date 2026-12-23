@@ -126,6 +126,7 @@ let blindboxTimer: number | null = null;
 let restartConfirming = false;
 let restartConfirmTimer: number | null = null;
 let currentPosterDataUrl = '';
+let lastRenderedNextTier: number | null = null;
 
 function clearRestartConfirm(): void {
   if (!restartConfirming && restartConfirmTimer === null) return;
@@ -142,13 +143,13 @@ function showBlindBoxReveal(payload: BlindBoxUnlockPayload): void {
   const cfg = TIERS[payload.tier];
   const isGrandTree = payload.tier === TIERS.length - 1;
   blindboxBadge.textContent = isGrandTree
-    ? '🎄 终极圣诞奇迹！'
+    ? '🎄 终极圣诞奇迹'
     : payload.isFirstTimeEver
-      ? '🏆 首次点亮图鉴！'
-      : '✨ 解锁高阶盲盒';
+      ? '🏆 首次点亮'
+      : '✨ 解锁高阶';
   blindboxImg.src = getAssetUrl(`assets/sprites/tier-${payload.tier}.png`);
   blindboxName.textContent = cfg.name;
-  blindboxProgress.textContent = `图鉴收集 ${payload.unlockedCount} / ${payload.totalTiers}`;
+  blindboxProgress.textContent = `图鉴 ${payload.unlockedCount}/${payload.totalTiers}`;
 
   // Restart CSS pop animation cleanly
   blindboxCard.classList.add('hidden');
@@ -159,16 +160,25 @@ function showBlindBoxReveal(payload: BlindBoxUnlockPayload): void {
   blindboxTimer = window.setTimeout(() => {
     blindboxTimer = null;
     blindboxCard.classList.add('hidden');
-  }, isGrandTree ? 3400 : 2600);
+  }, isGrandTree ? 3200 : 2400);
 }
 
-function showToast(message: string): void {
+function hideToast(): void {
+  if (toastTimer !== null) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  toastEl.classList.add('hidden');
+}
+
+function showToast(message: string, durationMs = 1550): void {
   toastEl.textContent = message;
   toastEl.classList.remove('hidden');
   if (toastTimer !== null) clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
+    toastTimer = null;
     toastEl.classList.add('hidden');
-  }, 2200);
+  }, durationMs);
 }
 
 function renderNextPreview(tier: number): void {
@@ -273,7 +283,10 @@ async function openPosterModal(snapshot: GameSnapshot, isGameOver: boolean): Pro
 function syncHud(snapshot: GameSnapshot): void {
   scoreValue.textContent = String(snapshot.score);
   bestValue.textContent = String(snapshot.bestScore);
-  renderNextPreview(snapshot.nextTier);
+  if (snapshot.nextTier !== lastRenderedNextTier) {
+    lastRenderedNextTier = snapshot.nextTier;
+    renderNextPreview(snapshot.nextTier);
+  }
 
   shakeBadge.textContent = String(snapshot.shakesLeft);
   btnShake.disabled = !snapshot.started || snapshot.isGameOver || snapshot.shakesLeft <= 0;
@@ -292,7 +305,7 @@ function syncHud(snapshot: GameSnapshot): void {
   }
   magnetBanner.classList.toggle('hidden', !snapshot.magnetSelecting);
 
-  if (snapshot.feverRemaining > 0 && !snapshot.isGameOver && snapshot.dangerRatio <= 0.04) {
+  if (snapshot.feverRemaining > 0 && !snapshot.isGameOver) {
     feverTime.textContent = `${snapshot.feverRemaining.toFixed(1)}s`;
     feverPill.classList.remove('hidden');
   } else {
@@ -424,6 +437,7 @@ initCustomGreetingFromUrl();
 syncHud(game.getSnapshot());
 void preloadGameAssets().then(() => {
   renderStartPreviewChain();
+  lastRenderedNextTier = null;
   syncHud(game.getSnapshot());
   if (!guideModal.classList.contains('hidden')) {
     renderGuideModal(game.getUnlockedMaxTier());
@@ -521,7 +535,7 @@ btnMagnet.addEventListener('click', () => {
   sound.unlock();
   const res = game.toggleMagnetMode();
   if (res === 'entered') {
-    showToast('🧲 点选场上发光的任意同款挂件即可互吸！');
+    hideToast();
   } else if (res === 'cancelled') {
     showToast('已取消磁力选球');
   } else if (res === 'no-pairs') {

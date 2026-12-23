@@ -52,6 +52,27 @@ interface SnowPuffParticle {
   gravity: number;
 }
 
+type MoodEmblem = 'heart' | 'sparkle' | 'blushStar' | 'bumpStar';
+
+interface MoodPop {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  swayAmp: number;
+  swayFreq: number;
+  swayPhase: number;
+  size: number;
+  rotation: number;
+  vRot: number;
+  life: number;
+  maxLife: number;
+  kind: 'happy' | 'bump';
+  emblem: MoodEmblem;
+  drag: number;
+  gravity: number;
+}
+
 interface ShootingStar {
   x0: number;
   y0: number;
@@ -114,25 +135,23 @@ interface EffectsStampCache {
   bokehChampagne: HTMLCanvasElement;
   bokehRose: HTMLCanvasElement;
   bokehEmerald: HTMLCanvasElement;
+  glowGold: HTMLCanvasElement;
+  glowRose: HTMLCanvasElement;
+  glowEmerald: HTMLCanvasElement;
+  glowWhite: HTMLCanvasElement;
+  moodHeart: HTMLCanvasElement;
+  moodSparkle: HTMLCanvasElement;
+  moodBlushStar: HTMLCanvasElement;
+  moodBumpStar: HTMLCanvasElement;
 }
 
-const FIREWORK_GLOW_HUES: Record<FireworkPalette, { haloCore: string; haloMid: string; tail: string }> = {
-  champagne: {
-    haloCore: 'rgba(255, 232, 162, 0.24)',
-    haloMid: 'rgba(248, 206, 112, 0.1)',
-    tail: 'rgba(255, 228, 152, 1)',
-  },
-  rose: {
-    haloCore: 'rgba(252, 186, 204, 0.23)',
-    haloMid: 'rgba(238, 146, 174, 0.09)',
-    tail: 'rgba(250, 178, 198, 1)',
-  },
-  emerald: {
-    haloCore: 'rgba(138, 236, 192, 0.22)',
-    haloMid: 'rgba(84, 206, 156, 0.09)',
-    tail: 'rgba(136, 234, 190, 1)',
-  },
+const FIREWORK_TAIL_COLORS: Record<FireworkPalette, string> = {
+  champagne: 'rgba(255, 228, 152, 1)',
+  rose: 'rgba(250, 178, 198, 1)',
+  emerald: 'rgba(136, 234, 190, 1)',
 };
+
+const MAX_MOOD_POPS = 24;
 
 const STARDUST_COLORS = ['#fff7d4', '#ffe38a', '#ffd36b'];
 
@@ -269,11 +288,232 @@ function createCrystalSnowflakeStamp(
   return c;
 }
 
+function createMoodHeartStamp(size: number): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d');
+  if (g) {
+    const half = size / 2;
+    const s = size / 48;
+    g.translate(half, half);
+    g.scale(s, s);
+
+    const aura = g.createRadialGradient(0, 0, 2, 0, 0, 23);
+    aura.addColorStop(0, 'rgba(255, 134, 168, 0.36)');
+    aura.addColorStop(0.65, 'rgba(255, 114, 152, 0.12)');
+    aura.addColorStop(1, 'rgba(255, 114, 152, 0)');
+    g.fillStyle = aura;
+    g.beginPath();
+    g.arc(0, 0, 23, 0, Math.PI * 2);
+    g.fill();
+
+    g.beginPath();
+    g.moveTo(0, 12.5);
+    g.bezierCurveTo(-2.5, 10.5, -14.5, 3.5, -14.5, -4.5);
+    g.bezierCurveTo(-14.5, -11.5, -8.5, -14.5, -3.8, -11.5);
+    g.bezierCurveTo(-1.5, -10, -0.5, -8, 0, -6.8);
+    g.bezierCurveTo(0.5, -8, 1.5, -10, 3.8, -11.5);
+    g.bezierCurveTo(8.5, -14.5, 14.5, -11.5, 14.5, -4.5);
+    g.bezierCurveTo(14.5, 3.5, 2.5, 10.5, 0, 12.5);
+    g.closePath();
+
+    const fillGrad = g.createRadialGradient(-4, -5, 1.5, 0, 1, 16);
+    fillGrad.addColorStop(0, '#ffd0de');
+    fillGrad.addColorStop(0.42, '#ff6d8f');
+    fillGrad.addColorStop(1, '#e13a64');
+    g.fillStyle = fillGrad;
+    g.fill();
+
+    g.lineWidth = 2.3;
+    g.lineJoin = 'round';
+    g.strokeStyle = 'rgba(138, 24, 58, 0.86)';
+    g.stroke();
+
+    // Cute glossy highlight on upper-left lobe
+    g.save();
+    g.translate(-6.6, -5.5);
+    g.rotate(-0.55);
+    g.fillStyle = 'rgba(255, 250, 252, 0.88)';
+    g.beginPath();
+    g.ellipse(0, 0, 3.3, 1.7, 0, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+
+    g.fillStyle = 'rgba(255, 250, 252, 0.82)';
+    g.beginPath();
+    g.arc(-9.6, -1.6, 1.15, 0, Math.PI * 2);
+    g.fill();
+  }
+  return c;
+}
+
+function createMoodSparkleStamp(size: number): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d');
+  if (g) {
+    const half = size / 2;
+    const s = size / 48;
+    g.translate(half, half);
+    g.scale(s, s);
+
+    const aura = g.createRadialGradient(0, 0, 2, 0, 0, 22);
+    aura.addColorStop(0, 'rgba(255, 234, 140, 0.44)');
+    aura.addColorStop(0.62, 'rgba(255, 206, 94, 0.14)');
+    aura.addColorStop(1, 'rgba(255, 206, 94, 0)');
+    g.fillStyle = aura;
+    g.beginPath();
+    g.arc(0, 0, 22, 0, Math.PI * 2);
+    g.fill();
+
+    g.beginPath();
+    g.moveTo(0, -15);
+    g.quadraticCurveTo(3.4, -3.4, 15, 0);
+    g.quadraticCurveTo(3.4, 3.4, 0, 15);
+    g.quadraticCurveTo(-3.4, 3.4, -15, 0);
+    g.quadraticCurveTo(-3.4, -3.4, 0, -15);
+    g.closePath();
+
+    const fillGrad = g.createRadialGradient(0, 0, 1, 0, 0, 15);
+    fillGrad.addColorStop(0, '#fffef2');
+    fillGrad.addColorStop(0.45, '#ffe573');
+    fillGrad.addColorStop(1, '#f2ac24');
+    g.fillStyle = fillGrad;
+    g.fill();
+
+    g.lineWidth = 2.0;
+    g.lineJoin = 'round';
+    g.strokeStyle = 'rgba(168, 92, 10, 0.84)';
+    g.stroke();
+
+    g.fillStyle = 'rgba(255, 255, 250, 0.94)';
+    g.beginPath();
+    g.arc(0, 0, 2.8, 0, Math.PI * 2);
+    g.fill();
+  }
+  return c;
+}
+
+function createMoodBlushStarStamp(size: number): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d');
+  if (g) {
+    const half = size / 2;
+    const s = size / 48;
+    g.translate(half, half);
+    g.scale(s, s);
+
+    const aura = g.createRadialGradient(0, 0, 2, 0, 0, 21);
+    aura.addColorStop(0, 'rgba(255, 178, 204, 0.36)');
+    aura.addColorStop(0.65, 'rgba(255, 146, 180, 0.11)');
+    aura.addColorStop(1, 'rgba(255, 146, 180, 0)');
+    g.fillStyle = aura;
+    g.beginPath();
+    g.arc(0, 0, 21, 0, Math.PI * 2);
+    g.fill();
+
+    const outer = 13.5;
+    const inner = 6.8;
+    g.beginPath();
+    for (let i = 0; i < 5; i++) {
+      const a1 = (i * Math.PI * 2) / 5 - Math.PI / 2;
+      const a2 = a1 + Math.PI / 5;
+      const ox = Math.cos(a1) * outer;
+      const oy = Math.sin(a1) * outer;
+      const ix = Math.cos(a2) * inner;
+      const iy = Math.sin(a2) * inner;
+      if (i === 0) g.moveTo(ox, oy);
+      else g.lineTo(ox, oy);
+      g.lineTo(ix, iy);
+    }
+    g.closePath();
+
+    const fillGrad = g.createRadialGradient(-2, -2.5, 1, 0, 0, 14);
+    fillGrad.addColorStop(0, '#fff5f8');
+    fillGrad.addColorStop(0.48, '#ffa8c2');
+    fillGrad.addColorStop(1, '#ef6a93');
+    g.fillStyle = fillGrad;
+    g.fill();
+
+    g.lineWidth = 2.0;
+    g.lineJoin = 'round';
+    g.strokeStyle = 'rgba(156, 44, 82, 0.82)';
+    g.stroke();
+
+    g.fillStyle = 'rgba(255, 252, 254, 0.9)';
+    g.beginPath();
+    g.arc(-2.2, -2.5, 1.8, 0, Math.PI * 2);
+    g.fill();
+  }
+  return c;
+}
+
+function createMoodBumpStarStamp(size: number): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d');
+  if (g) {
+    const half = size / 2;
+    const s = size / 48;
+    g.translate(half, half);
+    g.scale(s, s);
+
+    const aura = g.createRadialGradient(0, 0, 2, 0, 0, 22);
+    aura.addColorStop(0, 'rgba(255, 218, 92, 0.4)');
+    aura.addColorStop(0.65, 'rgba(255, 184, 52, 0.13)');
+    aura.addColorStop(1, 'rgba(255, 184, 52, 0)');
+    g.fillStyle = aura;
+    g.beginPath();
+    g.arc(0, 0, 22, 0, Math.PI * 2);
+    g.fill();
+
+    const outer = 15;
+    const inner = 6.4;
+    g.beginPath();
+    for (let i = 0; i < 5; i++) {
+      const a1 = (i * Math.PI * 2) / 5 - Math.PI / 2;
+      const a2 = a1 + Math.PI / 5;
+      const ox = Math.cos(a1) * outer;
+      const oy = Math.sin(a1) * outer;
+      const ix = Math.cos(a2) * inner;
+      const iy = Math.sin(a2) * inner;
+      if (i === 0) g.moveTo(ox, oy);
+      else g.lineTo(ox, oy);
+      g.lineTo(ix, iy);
+    }
+    g.closePath();
+
+    const fillGrad = g.createRadialGradient(-2, -2, 1, 0, 0, 15);
+    fillGrad.addColorStop(0, '#fffee4');
+    fillGrad.addColorStop(0.45, '#ffe14a');
+    fillGrad.addColorStop(1, '#f49918');
+    g.fillStyle = fillGrad;
+    g.fill();
+
+    g.lineWidth = 2.5;
+    g.lineJoin = 'round';
+    g.strokeStyle = 'rgba(142, 64, 8, 0.9)';
+    g.stroke();
+
+    g.fillStyle = 'rgba(255, 255, 248, 0.94)';
+    g.beginPath();
+    g.arc(-1.5, -1.8, 2.4, 0, Math.PI * 2);
+    g.fill();
+  }
+  return c;
+}
+
 export class EffectsManager {
   private particles: Particle[] = [];
   private texts: FloatingText[] = [];
   private rings: Shockwave[] = [];
   private snowPuffs: SnowPuffParticle[] = [];
+  private moodPops: MoodPop[] = [];
   private shootingStars: ShootingStar[] = [];
   private bgStardust: BgStardustMote[] = [];
   private fireworks: DistantFirework[] = [];
@@ -281,22 +521,27 @@ export class EffectsManager {
   public shakeTime = 0;
   public shakeIntensity = 0;
 
+  constructor() {
+    // Pre-render all reusable offscreen glow/mist/mood stamps once at startup
+    this.getStamps();
+  }
+
   private getStamps(): EffectsStampCache | null {
     if (this.stamps) return this.stamps;
     if (typeof document === 'undefined') return null;
 
     this.stamps = {
-      mistWhite: createRadialGlowStamp(32, [
-        [0, 'rgba(252, 254, 255, 0.92)'],
-        [0.42, 'rgba(240, 249, 255, 0.56)'],
-        [0.76, 'rgba(220, 240, 255, 0.16)'],
-        [1, 'rgba(220, 240, 255, 0)'],
+      mistWhite: createRadialGlowStamp(48, [
+        [0, 'rgba(255, 255, 255, 0.98)'],
+        [0.42, 'rgba(242, 250, 255, 0.72)'],
+        [0.74, 'rgba(220, 242, 255, 0.24)'],
+        [1, 'rgba(220, 242, 255, 0)'],
       ]),
-      mistIce: createRadialGlowStamp(32, [
-        [0, 'rgba(232, 248, 255, 0.9)'],
-        [0.42, 'rgba(196, 232, 255, 0.52)'],
-        [0.76, 'rgba(166, 214, 250, 0.15)'],
-        [1, 'rgba(166, 214, 250, 0)'],
+      mistIce: createRadialGlowStamp(48, [
+        [0, 'rgba(228, 247, 255, 0.96)'],
+        [0.42, 'rgba(180, 228, 255, 0.68)'],
+        [0.74, 'rgba(146, 210, 252, 0.22)'],
+        [1, 'rgba(146, 210, 252, 0)'],
       ]),
       bokehChampagne: createRadialGlowStamp(36, [
         [0, 'rgba(255, 249, 224, 0.95)'],
@@ -316,6 +561,34 @@ export class EffectsManager {
         [0.68, 'rgba(78, 202, 152, 0.18)'],
         [1, 'rgba(78, 202, 152, 0)'],
       ]),
+      glowGold: createRadialGlowStamp(64, [
+        [0, 'rgba(255, 250, 224, 0.96)'],
+        [0.38, 'rgba(255, 220, 122, 0.54)'],
+        [0.72, 'rgba(248, 204, 108, 0.16)'],
+        [1, 'rgba(248, 204, 108, 0)'],
+      ]),
+      glowRose: createRadialGlowStamp(64, [
+        [0, 'rgba(255, 236, 242, 0.94)'],
+        [0.42, 'rgba(252, 182, 202, 0.5)'],
+        [0.74, 'rgba(238, 146, 174, 0.15)'],
+        [1, 'rgba(238, 146, 174, 0)'],
+      ]),
+      glowEmerald: createRadialGlowStamp(64, [
+        [0, 'rgba(232, 255, 244, 0.94)'],
+        [0.42, 'rgba(136, 236, 192, 0.48)'],
+        [0.74, 'rgba(84, 206, 156, 0.15)'],
+        [1, 'rgba(84, 206, 156, 0)'],
+      ]),
+      glowWhite: createRadialGlowStamp(64, [
+        [0, 'rgba(255, 255, 255, 0.96)'],
+        [0.4, 'rgba(244, 250, 255, 0.52)'],
+        [0.74, 'rgba(226, 242, 255, 0.14)'],
+        [1, 'rgba(226, 242, 255, 0)'],
+      ]),
+      moodHeart: createMoodHeartStamp(48),
+      moodSparkle: createMoodSparkleStamp(48),
+      moodBlushStar: createMoodBlushStarStamp(48),
+      moodBumpStar: createMoodBumpStarStamp(48),
     };
     return this.stamps;
   }
@@ -400,57 +673,161 @@ export class EffectsManager {
     }
   }
 
+  public spawnMoodPop(x: number, y: number, kind: 'happy' | 'bump', radius: number): void {
+    const clampedR = Math.max(15, Math.min(100, radius));
+    const rScale = Math.max(0.9, Math.min(1.32, 0.78 + clampedR / 118));
+
+    if (kind === 'happy') {
+      const baseY = y - clampedR * 0.65;
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const lateralReach = Math.max(8, clampedR * 0.34);
+
+      // Hero rosy-coral heart emblem drifting gently upward
+      this.moodPops.push({
+        x: x + side * Math.max(4, clampedR * 0.14),
+        y: baseY,
+        vx: side * (8 + Math.random() * 10),
+        vy: -(34 + Math.random() * 10),
+        swayAmp: 6 + Math.random() * 4,
+        swayFreq: 5.2 + Math.random() * 1.4,
+        swayPhase: Math.random() * Math.PI * 2,
+        size: (16 + Math.random() * 2.5) * rScale,
+        rotation: side * (0.06 + Math.random() * 0.12),
+        vRot: side * 0.32,
+        life: 0.85,
+        maxLife: 0.85,
+        kind: 'happy',
+        emblem: 'heart',
+        drag: 1.65,
+        gravity: -4,
+      });
+
+      // Companion warm golden sparkle
+      this.moodPops.push({
+        x: x - side * lateralReach,
+        y: baseY + 3 + Math.random() * 4,
+        vx: -side * (12 + Math.random() * 11),
+        vy: -(38 + Math.random() * 12),
+        swayAmp: 4.5 + Math.random() * 3.5,
+        swayFreq: 6.0 + Math.random() * 1.5,
+        swayPhase: Math.random() * Math.PI * 2,
+        size: (13 + Math.random() * 2) * rScale,
+        rotation: (Math.random() - 0.5) * 0.4,
+        vRot: -side * 1.4,
+        life: 0.82,
+        maxLife: 0.82,
+        kind: 'happy',
+        emblem: 'sparkle',
+        drag: 1.8,
+        gravity: -2,
+      });
+
+      // Third tiny blush star for medium/larger ornaments (or playful 60% sprinkle on small ones)
+      if (clampedR >= 24 || Math.random() < 0.6) {
+        this.moodPops.push({
+          x: x + side * (lateralReach * 1.05),
+          y: baseY + 5 + Math.random() * 4,
+          vx: side * (16 + Math.random() * 10),
+          vy: -(28 + Math.random() * 10),
+          swayAmp: 4 + Math.random() * 3,
+          swayFreq: 5.8 + Math.random() * 1.4,
+          swayPhase: Math.random() * Math.PI * 2,
+          size: (10.5 + Math.random() * 2) * rScale,
+          rotation: Math.random() * Math.PI * 2,
+          vRot: side * 1.8,
+          life: 0.78,
+          maxLife: 0.78,
+          kind: 'happy',
+          emblem: 'blushStar',
+          drag: 1.9,
+          gravity: 0,
+        });
+      }
+    } else {
+      // 'bump': 2 crisp golden cartoon impact stars popping out cleanly near top
+      const baseY = y - clampedR * 0.55;
+      const spreadX = Math.max(6, clampedR * 0.24);
+      const leadSide = Math.random() < 0.5 ? -1 : 1;
+
+      for (let i = 0; i < 2; i++) {
+        const side = i === 0 ? leadSide : -leadSide;
+        const maxLife = i === 0 ? 0.45 : 0.42;
+        this.moodPops.push({
+          x: x + side * spreadX,
+          y: baseY + (i === 0 ? -1 : 2.5),
+          vx: side * (36 + Math.random() * 22),
+          vy: -(42 + Math.random() * 20),
+          swayAmp: 0,
+          swayFreq: 0,
+          swayPhase: 0,
+          size: (i === 0 ? 14.5 : 11.2) * rScale,
+          rotation: Math.random() * Math.PI * 2,
+          vRot: side * (4.8 + Math.random() * 3.2),
+          life: maxLife,
+          maxLife,
+          kind: 'bump',
+          emblem: 'bumpStar',
+          drag: 4.3,
+          gravity: 78,
+        });
+      }
+    }
+
+    if (this.moodPops.length > MAX_MOOD_POPS) {
+      this.moodPops.splice(0, this.moodPops.length - MAX_MOOD_POPS);
+    }
+  }
+
   public spawnSnowPuff(x: number, y: number, radius: number): void {
-    const clampedRadius = Math.max(24, Math.min(110, radius));
-    const scale = Math.max(0.76, Math.min(1.42, clampedRadius / 58));
-    const total = Math.max(
-      12,
-      Math.min(18, Math.round(12 + (scale - 0.76) * 8.2 + Math.random() * 1.4))
-    );
-    const mistCount = Math.max(5, Math.min(7, Math.round(total * 0.42)));
-    const fleckCount = total - mistCount;
+    const clampedRadius = Math.max(15, Math.min(100, radius));
+    const norm = (clampedRadius - 15) / 85;
+    const scale = 0.8 + norm * 0.68;
+    const spreadBase = Math.max(13, clampedRadius * 0.48);
+    const mistCount = Math.max(6, Math.min(9, Math.round(6 + norm * 3)));
+    const fleckCount = Math.max(7, Math.min(11, Math.round(7 + norm * 4)));
 
     for (let i = 0; i < mistCount; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const spreadX = side * clampedRadius * (0.12 + Math.random() * 0.34);
-      const startSize = (7.5 + Math.random() * 5.5) * scale;
-      const maxLife = 0.5 + Math.random() * 0.25;
+      const spreadX = side * spreadBase * (0.28 + Math.random() * 0.72);
+      const startSize = (8.8 + Math.random() * 4.8) * scale;
+      const maxLife = 0.48 + Math.random() * 0.24;
       this.snowPuffs.push({
         x: x + spreadX,
-        y: y - 1.5 - Math.random() * 4.5,
-        vx: side * (22 + Math.random() * 34) * scale,
-        vy: -(16 + Math.random() * 24) * scale,
+        y: y - 2 - Math.random() * 5.5,
+        vx: side * (26 + Math.random() * 38) * scale,
+        vy: -(22 + Math.random() * 26) * scale,
         size: startSize,
-        endSize: startSize * (1.55 + Math.random() * 0.45),
+        endSize: startSize * (1.52 + Math.random() * 0.42),
         life: maxLife,
         maxLife,
         kind: 'mist',
         tone: i % 2 === 0 ? 'white' : 'ice',
-        baseAlpha: 0.42 + Math.random() * 0.18,
-        drag: 3.9,
-        gravity: 10,
+        baseAlpha: 0.64 + Math.random() * 0.22,
+        drag: 3.6,
+        gravity: 12,
       });
     }
 
     for (let i = 0; i < fleckCount; i++) {
       const side = i % 2 === 0 ? 1 : -1;
-      const spreadX = side * clampedRadius * (0.1 + Math.random() * 0.38);
-      const startSize = (1.35 + Math.random() * 1.85) * Math.min(1.2, scale);
-      const maxLife = 0.45 + Math.random() * 0.25;
+      const spreadX = side * spreadBase * (0.2 + Math.random() * 0.8);
+      const startSize = (1.65 + Math.random() * 1.9) * Math.min(1.25, 0.86 + norm * 0.4);
+      const maxLife = 0.44 + Math.random() * 0.24;
+      const burstScale = Math.max(0.86, scale);
       this.snowPuffs.push({
         x: x + spreadX,
-        y: y - 1 - Math.random() * 5,
-        vx: side * (30 + Math.random() * 48) * scale,
-        vy: -(36 + Math.random() * 44) * scale,
+        y: y - 1.5 - Math.random() * 5,
+        vx: side * (32 + Math.random() * 50) * burstScale,
+        vy: -(46 + Math.random() * 50) * burstScale,
         size: startSize,
-        endSize: startSize * 0.65,
+        endSize: startSize * 0.62,
         life: maxLife,
         maxLife,
         kind: 'fleck',
         tone: i % 3 === 0 ? 'ice' : 'white',
-        baseAlpha: 0.72 + Math.random() * 0.24,
+        baseAlpha: 0.84 + Math.random() * 0.16,
         drag: 1.75,
-        gravity: 165,
+        gravity: 170,
       });
     }
 
@@ -619,6 +996,24 @@ export class EffectsManager {
       puff.y += puff.vy * dt;
     }
 
+    for (let i = this.moodPops.length - 1; i >= 0; i--) {
+      const pop = this.moodPops[i];
+      pop.life -= dt;
+      if (pop.life <= 0) {
+        this.moodPops.splice(i, 1);
+        continue;
+      }
+      const damp = Math.exp(-pop.drag * dt);
+      pop.vx *= damp;
+      pop.vy = pop.vy * damp + pop.gravity * dt;
+      pop.x += pop.vx * dt;
+      pop.y += pop.vy * dt;
+      pop.rotation += pop.vRot * dt;
+      if (pop.swayFreq !== 0) {
+        pop.swayPhase += dt * pop.swayFreq;
+      }
+    }
+
     for (let i = this.rings.length - 1; i >= 0; i--) {
       const ring = this.rings[i];
       ring.life -= dt;
@@ -744,7 +1139,7 @@ export class EffectsManager {
     for (const fw of this.fireworks) {
       if (fw.delay > 0) continue;
 
-      const paletteStyle = FIREWORK_GLOW_HUES[fw.palette];
+      const tailColor = FIREWORK_TAIL_COLORS[fw.palette];
 
       if (!fw.bloomed) {
         const p = Math.min(1, fw.riseElapsed / fw.riseDuration);
@@ -753,9 +1148,8 @@ export class EffectsManager {
         const tailY = Math.min(fw.startY, curY + 18 * (1 - p * 0.35));
         const riseAlpha = Math.sin(p * Math.PI) * 0.44;
 
-        ctx.save();
         ctx.globalAlpha = Math.max(0, riseAlpha);
-        ctx.strokeStyle = paletteStyle.tail;
+        ctx.strokeStyle = tailColor;
         ctx.lineWidth = 1.6;
         ctx.lineCap = 'round';
         ctx.beginPath();
@@ -767,39 +1161,31 @@ export class EffectsManager {
         if (bokeh) {
           ctx.drawImage(bokeh, fw.targetX - 5, curY - 5, 10, 10);
         }
-        ctx.restore();
         continue;
       }
 
-      // Soft dreamy night-sky atmospheric halo behind the bloom
+      // Soft dreamy night-sky atmospheric halo behind the bloom (cached offscreen stamp)
       const bloomT = Math.min(1, fw.bloomElapsed / fw.bloomDuration);
-      if (bloomT < 0.85) {
+      if (bloomT < 0.85 && stamps) {
         const haloEnv =
           bloomT < 0.14
             ? bloomT / 0.14
             : Math.max(0, 1 - (bloomT - 0.14) / 0.71);
         const haloR = 16 + 52 * (1 - Math.pow(1 - bloomT, 2.2));
-        const haloGrad = ctx.createRadialGradient(
-          fw.targetX,
-          fw.targetY,
-          2,
-          fw.targetX,
-          fw.targetY,
-          haloR
+        const haloStamp = this.getFireworkHaloStamp(stamps, fw.palette);
+        ctx.globalAlpha = haloEnv * 0.28;
+        ctx.drawImage(
+          haloStamp,
+          fw.targetX - haloR,
+          fw.targetY - haloR,
+          haloR * 2,
+          haloR * 2
         );
-        haloGrad.addColorStop(0, paletteStyle.haloCore);
-        haloGrad.addColorStop(0.52, paletteStyle.haloMid);
-        haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.save();
-        ctx.globalAlpha = haloEnv;
-        ctx.fillStyle = haloGrad;
-        ctx.beginPath();
-        ctx.arc(fw.targetX, fw.targetY, haloR, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
       }
 
       // Soft-focus bokeh sparks + delicate whisper trails
+      ctx.lineWidth = 1.25;
+      ctx.lineCap = 'round';
       for (const s of fw.sparks) {
         const progress = 1 - s.life / s.maxLife;
         const fadeIn = Math.min(1, progress / 0.1);
@@ -810,16 +1196,12 @@ export class EffectsManager {
 
         const speedSq = s.vx * s.vx + s.vy * s.vy;
         if (speedSq > 90) {
-          ctx.save();
           ctx.globalAlpha = alpha * 0.28;
-          ctx.strokeStyle = FIREWORK_GLOW_HUES[s.palette].tail;
-          ctx.lineWidth = 1.25;
-          ctx.lineCap = 'round';
+          ctx.strokeStyle = FIREWORK_TAIL_COLORS[s.palette];
           ctx.beginPath();
           ctx.moveTo(s.x - s.vx * 0.085, s.y - s.vy * 0.085);
           ctx.lineTo(s.x, s.y);
           ctx.stroke();
-          ctx.restore();
         }
 
         const bokeh = this.getFireworkStamp(stamps, s.palette);
@@ -829,7 +1211,7 @@ export class EffectsManager {
           const half = diameter * 0.5;
           ctx.drawImage(bokeh, s.x - half, s.y - half, diameter, diameter);
         } else {
-          ctx.fillStyle = FIREWORK_GLOW_HUES[s.palette].tail;
+          ctx.fillStyle = FIREWORK_TAIL_COLORS[s.palette];
           ctx.beginPath();
           ctx.arc(s.x, s.y, diameter * 0.28, 0, Math.PI * 2);
           ctx.fill();
@@ -910,16 +1292,13 @@ export class EffectsManager {
       const hx = evalQuadBezier(star.x0, star.cx, star.x1, headU);
       const hy = evalQuadBezier(star.y0, star.cy, star.y1, headU);
 
-      // Luminous golden aura around star head
-      const headHalo = ctx.createRadialGradient(hx, hy, 0.8, hx, hy, 16);
-      headHalo.addColorStop(0, `rgba(255, 250, 224, ${0.78 * env})`);
-      headHalo.addColorStop(0.38, `rgba(255, 220, 122, ${0.42 * env})`);
-      headHalo.addColorStop(1, 'rgba(255, 206, 92, 0)');
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = headHalo;
-      ctx.beginPath();
-      ctx.arc(hx, hy, 16, 0, Math.PI * 2);
-      ctx.fill();
+      // Luminous golden aura around star head (cached offscreen stamps)
+      if (stamps) {
+        ctx.globalAlpha = env * 0.82;
+        ctx.drawImage(stamps.glowGold, hx - 16, hy - 16, 32, 32);
+        ctx.globalAlpha = env * 0.52;
+        ctx.drawImage(stamps.glowWhite, hx - 8, hy - 8, 16, 16);
+      }
 
       // Delicate 4-point star glint at the head
       const glintR = 8.5 + Math.sin(star.glintPhase) * 2.2;
@@ -965,6 +1344,25 @@ export class EffectsManager {
     if (palette === 'rose') return stamps.bokehRose;
     if (palette === 'emerald') return stamps.bokehEmerald;
     return stamps.bokehChampagne;
+  }
+
+  private getFireworkHaloStamp(
+    stamps: EffectsStampCache,
+    palette: FireworkPalette
+  ): HTMLCanvasElement {
+    if (palette === 'rose') return stamps.glowRose;
+    if (palette === 'emerald') return stamps.glowEmerald;
+    return stamps.glowGold;
+  }
+
+  private getMoodStamp(
+    stamps: EffectsStampCache,
+    emblem: MoodEmblem
+  ): HTMLCanvasElement {
+    if (emblem === 'heart') return stamps.moodHeart;
+    if (emblem === 'sparkle') return stamps.moodSparkle;
+    if (emblem === 'blushStar') return stamps.moodBlushStar;
+    return stamps.moodBumpStar;
   }
 
   render(ctx: CanvasRenderingContext2D): void {
@@ -1054,6 +1452,64 @@ export class EffectsManager {
       ctx.restore();
     }
 
+    if (this.moodPops.length > 0) {
+      const stamps = this.getStamps();
+      if (stamps) {
+        ctx.save();
+        for (const pop of this.moodPops) {
+          const progress = 1 - pop.life / pop.maxLife;
+          let scale = 1;
+          let alpha = 1;
+
+          if (pop.kind === 'happy') {
+            if (progress < 0.22) {
+              const t = progress / 0.22;
+              const u = t - 1;
+              // Snappy elastic pop-in with gentle ~1.18 overshoot
+              scale = 0.25 + 0.75 * (1 + 3.6 * u * u * u + 2.6 * u * u);
+              alpha = Math.min(1, t * 2.2);
+            } else if (progress < 0.72) {
+              scale = 1 + 0.04 * Math.sin((progress - 0.22) * Math.PI * 4);
+              alpha = 1;
+            } else {
+              const fade = Math.max(0, 1 - (progress - 0.72) / 0.28);
+              scale = 0.8 + 0.2 * fade;
+              alpha = Math.pow(fade, 1.3);
+            }
+          } else {
+            if (progress < 0.18) {
+              const t = progress / 0.18;
+              const u = t - 1;
+              scale = 0.3 + 0.7 * (1 + 3.8 * u * u * u + 2.8 * u * u);
+              alpha = 1;
+            } else if (progress < 0.58) {
+              scale = 1 - 0.06 * ((progress - 0.18) / 0.4);
+              alpha = 1;
+            } else {
+              const fade = Math.max(0, 1 - (progress - 0.58) / 0.42);
+              scale = 0.45 + 0.49 * fade;
+              alpha = Math.pow(fade, 1.25);
+            }
+          }
+
+          if (alpha <= 0.01) continue;
+
+          const drawSize = pop.size * scale;
+          const half = drawSize * 0.5;
+          const swayX = pop.swayAmp !== 0 ? Math.sin(pop.swayPhase) * pop.swayAmp : 0;
+          const stamp = this.getMoodStamp(stamps, pop.emblem);
+
+          ctx.save();
+          ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+          ctx.translate(pop.x + swayX, pop.y);
+          if (pop.rotation !== 0) ctx.rotate(pop.rotation);
+          ctx.drawImage(stamp, -half, -half, drawSize, drawSize);
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+    }
+
     for (const t of this.texts) {
       const progress = 1 - t.life / t.maxLife;
       const alpha = progress < 0.7 ? 1 : 1 - (progress - 0.7) / 0.3;
@@ -1087,6 +1543,7 @@ export class EffectsManager {
     this.texts = [];
     this.rings = [];
     this.snowPuffs = [];
+    this.moodPops = [];
     this.shootingStars = [];
     this.bgStardust = [];
     this.fireworks = [];
@@ -1289,14 +1746,14 @@ export function startBackgroundSnow(canvas: HTMLCanvasElement): BackgroundSnowCo
   };
 
   const resize = () => {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     width = window.innerWidth;
     height = window.innerHeight;
     canvas.width = Math.floor(width * dpr);
     canvas.height = Math.floor(height * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    const targetCount = Math.min(115, Math.max(68, Math.floor((width * height) / 6200)));
+    const targetCount = Math.min(70, Math.max(45, Math.floor((width * height) / 7600)));
     flakes = Array.from({ length: targetCount }, () => spawnFlake(true));
   };
 
@@ -1305,8 +1762,11 @@ export function startBackgroundSnow(canvas: HTMLCanvasElement): BackgroundSnowCo
 
   let last = performance.now();
   const loop = (now: number) => {
-    if (destroyed) return;
-    const dt = Math.min(0.05, (now - last) / 1000);
+    if (destroyed || document.hidden) {
+      rafId = 0;
+      return;
+    }
+    const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
     last = now;
     clock += dt;
 
@@ -1429,13 +1889,35 @@ export function startBackgroundSnow(canvas: HTMLCanvasElement): BackgroundSnowCo
     rafId = requestAnimationFrame(loop);
   };
 
-  rafId = requestAnimationFrame(loop);
+  const handleVisibilityChange = () => {
+    if (destroyed) return;
+    if (document.hidden) {
+      if (rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    } else {
+      last = performance.now();
+      if (rafId === 0) {
+        rafId = requestAnimationFrame(loop);
+      }
+    }
+  };
+
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  if (!document.hidden) {
+    rafId = requestAnimationFrame(loop);
+  }
 
   return {
     destroy: () => {
       destroyed = true;
-      cancelAnimationFrame(rafId);
+      if (rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       window.removeEventListener('resize', resize);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     },
     setAtmosphere: (level: 0 | 1 | 2) => {
       targetAtmosphere = level;

@@ -9,8 +9,34 @@ const CRITICAL_MAX_TIER = 4;
 const tierImages = new Map<number, HTMLImageElement>();
 let logoImage: HTMLImageElement | null = null;
 let bgImage: HTMLImageElement | null = null;
+let shadowStampCanvas: HTMLCanvasElement | null = null;
 let criticalPreloadPromise: Promise<void> | null = null;
 let allPreloadPromise: Promise<void> | null = null;
+
+function getShadowStamp(): HTMLCanvasElement | null {
+  if (shadowStampCanvas) return shadowStampCanvas;
+  if (typeof document === 'undefined') return null;
+
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const g = canvas.getContext('2d');
+  if (!g) return null;
+
+  const half = size / 2;
+  const grad = g.createRadialGradient(half, half, half * 0.12, half, half, half);
+  grad.addColorStop(0, 'rgba(7, 14, 28, 0.38)');
+  grad.addColorStop(0.62, 'rgba(7, 14, 28, 0.34)');
+  grad.addColorStop(0.82, 'rgba(7, 14, 28, 0.2)');
+  grad.addColorStop(0.93, 'rgba(7, 14, 28, 0.07)');
+  grad.addColorStop(1, 'rgba(7, 14, 28, 0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, size, size);
+
+  shadowStampCanvas = canvas;
+  return shadowStampCanvas;
+}
 
 export function getAssetUrl(relativePath: string): string {
   const base = import.meta.env.BASE_URL || './';
@@ -117,14 +143,26 @@ export function drawTierSprite(
 
   ctx.save();
   ctx.translate(x, y);
-  if (angle !== 0) ctx.rotate(angle);
-  if (scaleX !== 1 || scaleY !== 1) ctx.scale(scaleX, scaleY);
 
   if (withShadow) {
-    ctx.shadowColor = 'rgba(7, 14, 28, 0.34)';
-    ctx.shadowBlur = Math.max(6, r * 0.22);
-    ctx.shadowOffsetY = Math.max(2, r * 0.08);
+    const sx = Math.abs(scaleX);
+    const sy = Math.abs(scaleY);
+    if (sx > 0.01 && sy > 0.01) {
+      const shadowStamp = getShadowStamp();
+      if (shadowStamp) {
+        ctx.drawImage(
+          shadowStamp,
+          -r * 1.08 * sx,
+          -r * 0.94 * sy,
+          r * 2.16 * sx,
+          r * 2.16 * sy
+        );
+      }
+    }
   }
+
+  if (angle !== 0) ctx.rotate(angle);
+  if (scaleX !== 1 || scaleY !== 1) ctx.scale(scaleX, scaleY);
 
   if (img && img.complete && img.naturalWidth > 0) {
     // Full sprite size so the inner circular sphere matches radius `r` cleanly
